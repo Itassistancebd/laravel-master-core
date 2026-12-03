@@ -65,3 +65,29 @@ This registry result closes only the Docker Hub metadata access and platform-man
 P-04 remains **NO-GO**. This workflow run does not authorize or perform Stage 7 execution, production build, CI/workflow modification beyond the dedicated metadata workflow already approved, signing/Trust Set changes, deployment, publication approval, plugin installation, activation, or execution. Those remain separately controlled gates under the project approval record.
 
 No local database, project source, Composer dependencies, plugin state, or application runtime was changed by this registry metadata run.
+
+## Reconciliation — recovered workflow log review
+
+A later read-only review retrieved the original workflow job log for Run #1 / Job `144654209037` through the GitHub connector.
+
+The recovered log independently confirms that:
+- The tag manifest GET completed.
+- The workflow computed SHA-256 over the exact bytes saved as `index.json`.
+- The computed tag-index hash was compared with the `Docker-Content-Digest` response header, and execution proceeded past the comparison.
+- Exactly one `linux/amd64` descriptor was selected from the tag index.
+- The child manifest was fetched by its digest and its exact-byte SHA-256 comparison succeeded.
+- The job ended successfully and explicitly reported that no image layers or blobs were requested.
+
+The recovered log does **not** print the tag-index digest or computed tag-index hash. The GitHub Actions run reports zero retained artifacts. Therefore the missing tag-index value remains unavailable, and the original index/child manifest response bytes were not recovered as retained artifacts.
+
+The platform digest remains the value supplied from the run's Step Summary:
+`sha256:8ab06871f85315a16804c7d32308089e969b40760267cac32ba7f7c5e62de090`.
+
+### §32 owner acceptance
+
+The existing approval covers the Docker Hub source and tag. No explicit owner acceptance of the exact immutable tag-index digest and its `linux/amd64` child-platform linkage was found in the inspected project records.
+
+**§32 owner acceptance: PENDING.** Do not treat source/tag approval as immutable digest/platform acceptance. P-04 remains **NO-GO**.
+
+No new registry request, workflow run, workflow edit, Docker operation, database operation, Composer change, or source change was performed during this reconciliation.
+
