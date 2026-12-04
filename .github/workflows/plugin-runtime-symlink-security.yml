@@ -1,0 +1,53 @@
+name: Plugin Runtime symlink security
+
+on:
+  pull_request:
+    paths:
+      - 'composer.json'
+      - 'composer.lock'
+      - 'packages/core/plugin-runtime/**'
+      - '.github/workflows/plugin-runtime-symlink-security.yml'
+  push:
+    paths:
+      - 'composer.json'
+      - 'composer.lock'
+      - 'packages/core/plugin-runtime/**'
+      - '.github/workflows/plugin-runtime-symlink-security.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-runtime-symlink-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  symlink-security:
+    name: Linux package path and symlink checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the workflow revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Install locked dependencies without scripts or plugins
+        run: composer install --no-interaction --prefer-dist --no-progress --no-scripts --no-plugins
+
+      - name: Verify symlink escape and package-root boundary rejection
+        env:
+          PLUGIN_RUNTIME_REQUIRE_SYMLINK_TESTS: 'true'
+        run: >-
+          vendor/bin/phpunit
+          --configuration packages/core/plugin-runtime/phpunit.xml
+          --do-not-cache-result
+          --filter 'test_symlinked_package_resource_is_rejected_when_supported|test_symlink_package_cache_target_is_rejected_when_windows_allows_link_creation'
+          packages/core/plugin-runtime/tests/Unit/PluginManifestValidatorTest.php
+          packages/core/plugin-runtime/tests/Unit/Bootstrap/PluginProviderMetadataGuardTest.php

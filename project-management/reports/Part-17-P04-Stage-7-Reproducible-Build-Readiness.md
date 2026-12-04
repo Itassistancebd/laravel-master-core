@@ -1,0 +1,2 @@
+# Reproducible builds — BLOCKED
+Register §29 D-12 and Production Build Profile §2 require the same approved source revision, manifest/lock and profile, fixed PHP/Composer/OS/toolchain, two independent clean roots and retained provenance. Compare canonical inventories, generated loaders and artifact SHA-256 values. Investigate differences before acceptance. No builds or output comparisons occurred.

@@ -7,6 +7,8 @@ import { createSystemHealthRoutes } from '@itassistance-bd/system-health';
 import { createNotificationsRoutes } from '@itassistance-bd/notifications';
 import { SettingsApp } from '@itassistance-bd/settings-ui';
 import DashboardPage from './DashboardPage.vue';
+import PluginManagementPage from './plugins/PluginManagementPage.vue';
+import PluginPublicationsPage from './plugins/PluginPublicationsPage.vue';
 
 /** Register the same protected screens for both host entry points. */
 export function createAdminRoutes(mountPoint: HTMLElement, settingsApiBase = '/api/v1/settings'): RouteRecordRaw[] {
@@ -16,6 +18,7 @@ export function createAdminRoutes(mountPoint: HTMLElement, settingsApiBase = '/a
     const modulesApiBase = mountPoint.dataset.modulesApiBase ?? '/api/v1/modules';
     const systemHealthApiBase = mountPoint.dataset.systemHealthApiBase ?? '/api/v1/system-health';
     const notificationsApiBase = mountPoint.dataset.notificationsApiBase ?? '/api/v1/notifications';
+    const pluginsApiBase = mountPoint.dataset.pluginsApiBase ?? '/api/v1/plugins';
     return [
         { path: '/app', component: DashboardPage, meta: { requiresAuth: true } },
         ...createUserManagementRoutes(usersApiBase),
@@ -24,6 +27,9 @@ export function createAdminRoutes(mountPoint: HTMLElement, settingsApiBase = '/a
         ...createModuleManagerRoutes(modulesApiBase),
         ...createSystemHealthRoutes(systemHealthApiBase),
         ...createNotificationsRoutes(notificationsApiBase),
+        { path: '/app/plugins', component: PluginManagementPage, props: { apiBase: pluginsApiBase }, meta: { requiresAuth: true, requiresPermission: 'view-plugin-management' } },
+        { path: '/app/plugins/:pluginId', component: PluginManagementPage, props: { apiBase: pluginsApiBase }, meta: { requiresAuth: true, requiresPermission: 'view-plugin-management' } },
+        { path: '/app/plugin-publications', component: PluginPublicationsPage, props: { apiBase: pluginsApiBase }, meta: { requiresAuth: true, requiresPermission: 'view-plugin-management' } },
         { path: '/admin/settings', component: SettingsApp, props: { apiBase: settingsApiBase }, meta: { requiresAuth: true, requiresPermission: 'view-settings' } },
     ];
 }

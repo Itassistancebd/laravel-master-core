@@ -20,6 +20,36 @@ const generalGroup: SettingsGroup = {
     },
 };
 
+const localizationGroup: SettingsGroup = {
+    key: 'localization',
+    label: 'Localization',
+    settings: {
+        locale: {
+            key: 'locale',
+            label: 'Default locale',
+            type: 'searchable_select',
+            value: 'en',
+            default: 'en',
+            options: [{ value: 'en', label: 'English' }],
+        },
+        timezone: {
+            key: 'timezone',
+            label: 'Application timezone',
+            type: 'text',
+            value: 'Asia/Dhaka',
+            default: 'UTC',
+        },
+        supported_locales: {
+            key: 'supported_locales',
+            label: 'Supported locales',
+            type: 'searchable_multiselect',
+            value: ['en'],
+            default: ['en'],
+            options: [{ value: 'en', label: 'English' }],
+        },
+    },
+};
+
 describe('SettingsApp', () => {
     afterEach(() => vi.restoreAllMocks());
 
@@ -32,6 +62,7 @@ describe('SettingsApp', () => {
                 application_name: { ...generalGroup.settings.application_name, value: 'New Portal' },
             } } },
         } as Awaited<ReturnType<typeof axios.put>>);
+        const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
 
         const apiBase = '/custom/v2/settings';
         const wrapper = mount(SettingsApp, { props: { apiBase } });
@@ -41,14 +72,50 @@ describe('SettingsApp', () => {
         expect(wrapper.get('input').element.value).toBe('Portal');
 
         await wrapper.get('input').setValue('New Portal');
-        await wrapper.get('form').trigger('submit');
+        await wrapper.get('button[type="button"].mc-button--primary').trigger('click');
         await flushPromises();
 
         expect(axios.get).toHaveBeenCalledWith(apiBase);
         expect(axios.put).toHaveBeenCalledWith(`${apiBase}/general`, {
             settings: { application_name: 'New Portal' },
         });
+        expect(dispatchSpy).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'master-core:application-name-updated',
+            detail: 'New Portal',
+        }));
         expect(wrapper.text()).toContain('General settings saved.');
+    });
+
+    it('derives summary counts from the loaded groups and registered defaults', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({
+            data: { success: true, data: { general: generalGroup, localization: localizationGroup } },
+        } as Awaited<ReturnType<typeof axios.get>>);
+
+        const wrapper = mount(SettingsApp);
+        await flushPromises();
+
+        const metrics = wrapper.findAll('.mc-settings-page__metric');
+        expect(metrics).toHaveLength(4);
+        expect(metrics[0].text()).toContain('4');
+        expect(metrics[1].text()).toContain('2');
+        expect(metrics[2].text()).toContain('2');
+        expect(metrics[3].text()).toContain('2');
+    });
+
+    it('supports arrow-key navigation between settings group tabs', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({
+            data: { success: true, data: { general: generalGroup, localization: localizationGroup } },
+        } as Awaited<ReturnType<typeof axios.get>>);
+
+        const wrapper = mount(SettingsApp);
+        await flushPromises();
+        await wrapper.get('[role="tab"][aria-selected="true"]').trigger('keydown', { key: 'ArrowRight' });
+        await flushPromises();
+
+        expect(wrapper.get('#settings-tab-localization').attributes('aria-selected')).toBe('true');
+        expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe('settings-tab-localization');
+        expect(wrapper.get('.mc-multi-select__input').element).toBeTruthy();
+        expect(wrapper.find('.mc-chip').text()).toContain('English');
     });
 
     it('shows an accessible load failure message when the API is unavailable', async () => {
@@ -99,5 +166,25 @@ describe('SettingsApp', () => {
 
         expect(axios.post).toHaveBeenCalledWith('/api/v1/settings/general/reset');
         expect(wrapper.text()).toContain('General settings reset to their defaults.');
+    });
+
+    it('keeps the current draft when a group reset is cancelled', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({
+            data: { success: true, data: { general: generalGroup } },
+        } as Awaited<ReturnType<typeof axios.get>>);
+        const post = vi.spyOn(axios, 'post');
+
+        const wrapper = mount(SettingsApp);
+        await flushPromises();
+        await wrapper.get('input').setValue('Draft name');
+        await wrapper.get('.mc-settings-page__actions button').trigger('click');
+        await flushPromises();
+
+        const cancelButton = document.body.querySelector('[role="dialog"] button') as HTMLButtonElement;
+        cancelButton.click();
+        await flushPromises();
+
+        expect(post).not.toHaveBeenCalled();
+        expect((wrapper.get('input').element as HTMLInputElement).value).toBe('Draft name');
     });
 });

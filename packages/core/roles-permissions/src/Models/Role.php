@@ -5,10 +5,13 @@ namespace MasterCore\RolesPermissions\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use MasterCore\RolesPermissions\Support\HostUserModelResolver;
 
 final class Role extends Model
 {
+    use SoftDeletes;
+
     protected $table = 'master_core_roles';
 
     protected $fillable = ['name'];

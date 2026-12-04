@@ -1,0 +1,72 @@
+name: Phase 17 P-04 release security fixtures
+
+on:
+  pull_request:
+    paths:
+      - 'bootstrap/release_integrity.php'
+      - 'public/index.php'
+      - 'artisan'
+      - 'tests/Unit/ReleaseIntegrityVerifierTest.php'
+      - '.github/workflows/phase17-p04-security.yml'
+  push:
+    paths:
+      - 'bootstrap/release_integrity.php'
+      - 'public/index.php'
+      - 'artisan'
+      - 'tests/Unit/ReleaseIntegrityVerifierTest.php'
+      - '.github/workflows/phase17-p04-security.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase17-p04-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-security:
+    name: PHP 8.4.27 / ${{ matrix.os }} isolated release fixtures
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-2022
+    steps:
+      - name: Check out the workflow revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up test-only PHP runtime and PHPUnit
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4.27'
+          tools: phpunit:11.5.57
+          coverage: none
+
+      - name: Record test runtime
+        run: php --version
+
+      - name: Prepare sanitized result directory
+        run: php -r "if (!is_dir('artifacts')) mkdir('artifacts');"
+
+      - name: Run isolated P-04 negative security matrix
+        run: >-
+          phpunit
+          --no-configuration
+          --do-not-cache-result
+          --display-warnings
+          --log-junit artifacts/p04-security-${{ runner.os }}.xml
+          tests/Unit/ReleaseIntegrityVerifierTest.php
+
+      - name: Upload sanitized test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase17-p04-security-${{ runner.os }}-${{ github.run_id }}
+          path: artifacts/p04-security-${{ runner.os }}.xml
+          if-no-files-found: warn
+          retention-days: 30

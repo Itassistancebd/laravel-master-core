@@ -4,6 +4,7 @@ export interface SettingField {
     type: string;
     // Field values follow the registry's server-validated type, which varies by setting.
     value: unknown;
+    url?: string | null;
     default?: unknown;
     description?: string | null;
     required?: boolean;

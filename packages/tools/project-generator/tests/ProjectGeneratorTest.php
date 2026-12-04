@@ -343,6 +343,7 @@ final class ProjectGeneratorTest extends TestCase
             array_slice($processes->calls, 0, 3),
         ));
         self::assertContains('key:generate', array_merge([], ...$processes->calls));
+        self::assertContains('storage:link', array_merge([], ...$processes->calls));
         self::assertContains(['node.exe', 'npm-cli.js', 'ci', '--no-audit', '--no-fund'], $processes->calls);
         self::assertContains(['node.exe', 'npm-cli.js', 'run', 'build'], $processes->calls);
     }

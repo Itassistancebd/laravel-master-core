@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use MasterCore\RolesPermissions\Console\CleanupOrphanRoleAssignmentsCommand;
+use MasterCore\RolesPermissions\Console\CreateSuperAdminCommand;
 use MasterCore\RolesPermissions\Console\ProvisionSuperAdminCommand;
 use MasterCore\RolesPermissions\Console\SyncPermissionsCommand;
 use MasterCore\RolesPermissions\Support\AuthorizationResolver;
@@ -65,6 +66,7 @@ final class RolesPermissionsServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 CleanupOrphanRoleAssignmentsCommand::class,
+                CreateSuperAdminCommand::class,
                 ProvisionSuperAdminCommand::class,
                 SyncPermissionsCommand::class,
             ]);

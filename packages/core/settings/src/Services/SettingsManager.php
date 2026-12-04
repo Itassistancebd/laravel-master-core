@@ -4,6 +4,7 @@ namespace MasterCore\Settings\Services;
 
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use MasterCore\Settings\Models\Setting;
 
@@ -53,6 +54,13 @@ final class SettingsManager
                 $field['options'] = $this->presentOptions($this->options($definition['options'] ?? null));
             }
 
+            if (($definition['type'] ?? null) === 'image_path') {
+                $disk = (string) config('master-core-settings.branding.disk', 'public');
+                $field['url'] = is_string($field['value']) && $field['value'] !== ''
+                    ? $this->assetUrl($disk, $field['value'])
+                    : null;
+            }
+
             $fields[$key] = $field;
         }
 
@@ -65,7 +73,7 @@ final class SettingsManager
 
     public function publicSettings(): array
     {
-        return $this->remember($this->publicCacheKey(), function (): array {
+        $public = $this->remember($this->publicCacheKey(), function (): array {
             $public = [];
 
             foreach ($this->groups(publicOnly: true) as $group => $data) {
@@ -76,6 +84,29 @@ final class SettingsManager
 
             return $public;
         });
+
+        // Derive asset URLs outside the cached settings payload so existing cache entries stay compatible.
+        foreach (['logo', 'favicon'] as $asset) {
+            $path = $public['branding'][$asset.'_path'] ?? null;
+            $public['branding'][$asset.'_url'] = is_string($path) && $path !== ''
+                ? $this->assetUrl((string) config('master-core-settings.branding.disk', 'public'), $path)
+                : null;
+        }
+
+        return $public;
+    }
+
+    private function assetUrl(string $disk, string $path): string
+    {
+        $url = Storage::disk($disk)->url($path);
+        if (config('filesystems.disks.'.$disk.'.driver') === 'local') {
+            $relativePath = parse_url($url, PHP_URL_PATH);
+            if (is_string($relativePath) && $relativePath !== '') {
+                return $relativePath;
+            }
+        }
+
+        return $url;
     }
 
     public function validationRules(string $group): array

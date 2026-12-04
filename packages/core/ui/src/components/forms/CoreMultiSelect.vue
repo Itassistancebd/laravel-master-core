@@ -52,6 +52,13 @@ function close(): void {
     query.value = '';
 }
 
+function open(): void {
+    if (!props.disabled) {
+        activeIndex.value = -1;
+        isOpen.value = true;
+    }
+}
+
 function onFocusout(event: FocusEvent): void {
     if (!root.value?.contains(event.relatedTarget as Node | null)) {
         close();
@@ -60,14 +67,16 @@ function onFocusout(event: FocusEvent): void {
 
 function onKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
+        event.preventDefault();
         close();
     } else if (event.key === 'ArrowDown') {
         event.preventDefault();
-        isOpen.value = true;
-        activeIndex.value = Math.min(activeIndex.value + 1, visibleOptions.value.length - 1);
+        if (!isOpen.value) open();
+        else if (visibleOptions.value.length) activeIndex.value = Math.min(activeIndex.value + 1, visibleOptions.value.length - 1);
     } else if (event.key === 'ArrowUp') {
         event.preventDefault();
-        activeIndex.value = Math.max(activeIndex.value - 1, 0);
+        if (!isOpen.value) open();
+        else if (visibleOptions.value.length) activeIndex.value = Math.max(activeIndex.value - 1, 0);
     } else if (event.key === 'Enter' && isOpen.value && visibleOptions.value[activeIndex.value]) {
         event.preventDefault();
         toggle(visibleOptions.value[activeIndex.value]);
@@ -87,6 +96,7 @@ function onKeydown(event: KeyboardEvent): void {
                 class="mc-multi-select__input"
                 type="text"
                 role="combobox"
+                aria-autocomplete="list"
                 autocomplete="off"
                 :value="query"
                 :placeholder="selectedOptions.length ? '' : placeholder"
@@ -96,25 +106,25 @@ function onKeydown(event: KeyboardEvent): void {
                 :aria-activedescendant="isOpen && visibleOptions[activeIndex] ? `${listId}-option-${activeIndex}` : undefined"
                 :aria-invalid="invalid || undefined"
                 :aria-describedby="describedBy"
-                @focus="isOpen = true"
+                @focus="open"
                 @input="query = ($event.target as HTMLInputElement).value; isOpen = true"
                 @keydown="onKeydown"
             >
         </div>
         <ul v-if="isOpen" :id="listId" class="mc-select-list" role="listbox" aria-multiselectable="true">
-            <li v-for="(option, index) in visibleOptions" :id="`${listId}-option-${index}`" :key="String(option.value)" role="none">
-                <button
-                    type="button"
-                    class="mc-select-option"
-                    :class="{ 'mc-select-option--active': index === activeIndex }"
-                    role="option"
-                    :aria-selected="modelValue.some((value) => String(value) === String(option.value))"
-                    @mousedown.prevent
-                    @click="toggle(option)"
-                >
-                    <span class="mc-option-check" aria-hidden="true">{{ modelValue.some((value) => String(value) === String(option.value)) ? '✓' : '' }}</span>
-                    {{ option.label }}
-                </button>
+            <li
+                v-for="(option, index) in visibleOptions"
+                :id="`${listId}-option-${index}`"
+                :key="String(option.value)"
+                class="mc-select-option"
+                :class="{ 'mc-select-option--active': index === activeIndex }"
+                role="option"
+                :aria-selected="modelValue.some((value) => String(value) === String(option.value))"
+                @mousedown.prevent
+                @click="toggle(option)"
+            >
+                <span class="mc-option-check" aria-hidden="true">{{ modelValue.some((value) => String(value) === String(option.value)) ? '✓' : '' }}</span>
+                {{ option.label }}
             </li>
             <li v-if="visibleOptions.length === 0" class="mc-select-empty" role="status">No matching options</li>
         </ul>

@@ -24,9 +24,17 @@ final class PurgeExpiredAuditEventsCommand extends Command
         }
 
         $table = (string) config('master-core-audit-logs.table', 'master_core_audit_events');
+        $publicationEvents = [
+            'plugin.publication.submitted',
+            'plugin.publication.review_started',
+            'plugin.publication.approved',
+            'plugin.publication.rejected',
+            'plugin.publication.revoked',
+        ];
         $cutoff = now()->utc()->subDays($days);
-        $count = DB::table($table)->where('occurred_at', '<', $cutoff)->count();
-        $deleted = DB::table($table)->where('occurred_at', '<', $cutoff)->delete();
+        $query = DB::table($table)->where('occurred_at', '<', $cutoff)->whereNotIn('event_name', $publicationEvents);
+        $count = (clone $query)->count();
+        $deleted = $query->delete();
         Log::notice('Master Core audit retention purge completed.', [
             'retention_days' => $days,
             'cutoff_utc' => $cutoff->toIso8601String(),

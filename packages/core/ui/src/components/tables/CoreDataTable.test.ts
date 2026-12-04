@@ -21,8 +21,48 @@ describe('CoreDataTable', () => {
         });
 
         expect(wrapper.text()).toContain('11');
+        expect(wrapper.get('.mc-table__sort-indicator').text()).toBe('↕');
         await wrapper.get('.mc-table__sort').trigger('click');
         expect(wrapper.emitted('update:sort')).toEqual([['name', 'asc']]);
+    });
+
+    it('shows direction on the active sort and affordances on other sortable headers', () => {
+        const wrapper = mount(CoreDataTable, {
+            props: {
+                columns: [{ ...columns[0] }, { key: 'email', label: 'Email', sortable: true }],
+                rows: [{ id: 1, name: 'Ada', email: 'ada@example.test' }],
+                page: 1,
+                lastPage: 1,
+                total: 0,
+                perPage: 10,
+                sortBy: 'email',
+                sortDirection: 'desc',
+            },
+        });
+
+        expect(wrapper.findAll('.mc-table__sort-indicator').map((indicator) => indicator.text())).toEqual(['↕', '↓']);
+        expect(wrapper.get('th[aria-sort="descending"] .mc-table__sort').text()).toContain('Email');
+    });
+
+    it('retains current rows and marks the table busy during background refreshes when requested', async () => {
+        const wrapper = mount(CoreDataTable, {
+            props: {
+                columns,
+                rows: [{ id: 21, name: 'Ada', email: 'ada@example.test' }],
+                page: 1,
+                lastPage: 1,
+                total: 1,
+                perPage: 10,
+                loading: true,
+                retainRowsWhileLoading: true,
+            },
+        });
+
+        expect(wrapper.get('.mc-table').attributes('aria-busy')).toBe('true');
+        expect(wrapper.text()).toContain('Ada');
+        expect(wrapper.text()).toContain('Updating results');
+        expect(wrapper.find('.mc-table__state').exists()).toBe(false);
+        expect((wrapper.get('.mc-table__sort').element as HTMLButtonElement).disabled).toBe(true);
     });
 
     it('limits pagination to five links and emits the selected page size', async () => {

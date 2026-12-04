@@ -6,6 +6,8 @@ use InvalidArgumentException;
 
 final class PermissionRegistry
 {
+    private const EXPLICIT_ASSIGNMENT_ONLY = ['view-plugin-runtime-audit'];
+
     /** @var array<string, array{group: string, description: string, system: bool}> */
     private array $definitions = [];
 
@@ -15,6 +17,12 @@ final class PermissionRegistry
     public function __construct()
     {
         $this->aliases = (array) config('master-core-roles-permissions.aliases', []);
+        foreach ($this->aliases as $alias => $canonical) {
+            if (in_array($alias, self::EXPLICIT_ASSIGNMENT_ONLY, true)
+                || (is_string($canonical) && in_array($canonical, self::EXPLICIT_ASSIGNMENT_ONLY, true))) {
+                throw new InvalidArgumentException('Explicit-assignment permissions cannot have aliases.');
+            }
+        }
         $this->definitions = $this->normalize((array) config('master-core-roles-permissions.abilities', []), true);
         $this->definitions += $this->normalize((array) config('master-core-roles-permissions.extensions', []), false);
     }
@@ -35,6 +43,11 @@ final class PermissionRegistry
     public function canonicalName(string $ability): string
     {
         return (string) ($this->aliases[$ability] ?? $ability);
+    }
+
+    public function requiresExplicitAssignment(string $ability): bool
+    {
+        return in_array($this->canonicalName($ability), self::EXPLICIT_ASSIGNMENT_ONLY, true);
     }
 
     /** @return array<string, array{group: string, description: string, system: bool}> */

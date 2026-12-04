@@ -7,6 +7,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.2",
+        "itassistance-bd/laravel-master-core-plugin-runtime": "^0.1.0",
         "example/laravel-master-core": "^0.1.0",
         "example/laravel-master-core-auth": "^0.1.0",
         "example/laravel-master-core-foundation": "^0.1.0",
@@ -174,6 +175,16 @@
                 "symlink": false,
                 "versions": {
                     "example/laravel-master-core-project-generator": "0.1.0"
+                }
+            }
+        },
+        {
+            "type": "path",
+            "url": "packages/core/plugin-runtime",
+            "options": {
+                "symlink": false,
+                "versions": {
+                    "itassistance-bd/laravel-master-core-plugin-runtime": "0.1.0"
                 }
             }
         }

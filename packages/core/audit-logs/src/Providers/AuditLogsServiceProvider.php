@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use MasterCore\AuditLogs\Console\PurgeExpiredAuditEventsCommand;
 use MasterCore\AuditLogs\Contracts\AuditLogger;
+use MasterCore\AuditLogs\Contracts\ConnectionAwareAuditLogger;
 use MasterCore\AuditLogs\Listeners\AuthenticationAuditListener;
 use MasterCore\AuditLogs\Services\DatabaseAuditLogger;
 use MasterCore\AuditLogs\Support\AuditEventCatalog;
@@ -25,6 +26,7 @@ final class AuditLogsServiceProvider extends ServiceProvider
         $this->mergeConfigFrom($root.'/config/audit-logs.php', 'master-core-audit-logs');
         $this->app->singleton(AuditEventCatalog::class);
         $this->app->singleton(AuditLogger::class, DatabaseAuditLogger::class);
+        $this->app->singleton(ConnectionAwareAuditLogger::class, DatabaseAuditLogger::class);
     }
 
     public function boot(): void

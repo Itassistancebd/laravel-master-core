@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/bootstrap.php" colors="true">
+    <testsuites>
+        <testsuite name="Plugin Runtime Unit">
+            <directory>tests/Unit</directory>
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <extensions>
+        <bootstrap class="MasterCore\PluginRuntime\Tests\Fixtures\GuardTestProcessExtension"/>
+    </extensions>
+    <php>
+        <env name="APP_ENV" value="local" force="true"/>
+        <env name="MASTER_CORE_RELEASE_VERIFICATION_MODE" value="development" force="true"/>
+        <env name="DB_CONNECTION" value="sqlite" force="true"/>
+        <env name="DB_DATABASE" value=":memory:" force="true"/>
+        <env name="DB_URL" value="" force="true"/>
+    </php>
+</phpunit>

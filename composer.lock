@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "a1c43a208c963dc0194b56512934bacb",
+    "content-hash": "aa4f4a39effbf2da2d372c796912119f",
     "packages": [
         {
             "name": "bacon/bacon-qr-code",
@@ -1790,6 +1790,46 @@
                 }
             ],
             "time": "2026-08-24T09:15:32+00:00"
+        },
+        {
+            "name": "itassistance-bd/laravel-master-core-plugin-runtime",
+            "version": "0.1.0",
+            "dist": {
+                "type": "path",
+                "url": "packages/core/plugin-runtime",
+                "reference": "a1fb1a5cca28d7bd22b0e4731e8b53093a3d0783"
+            },
+            "require": {
+                "example/laravel-master-core-audit-logs": "^0.1.0",
+                "laravel/framework": "^12.0",
+                "php": "^8.2"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "MasterCore\\PluginRuntime\\Providers\\PluginRuntimeServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "MasterCore\\PluginRuntime\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "MasterCore\\PluginRuntime\\Tests\\": "tests/"
+                }
+            },
+            "license": [
+                "MIT"
+            ],
+            "description": "Trusted-code plugin discovery and lifecycle contracts for Laravel Master Core.",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
         },
         {
             "name": "laravel/fortify",

@@ -76,6 +76,7 @@ final class ProjectInstaller
             $this->processes->run(array_merge($composerCommand, ['validate', '--no-check-publish']), $stage, $composerEnvironment);
             $this->processes->run([$phpBinary, 'artisan', 'key:generate', '--force'], $stage, null);
             $this->processes->run([$phpBinary, 'artisan', 'package:discover', '--ansi'], $stage, null);
+            $this->processes->run([$phpBinary, 'artisan', 'storage:link'], $stage, null);
             $this->processes->run([$phpBinary, 'artisan', '--version'], $stage, null);
 
             $step = 'npm-install';
@@ -178,7 +179,8 @@ POWERSHELL;
             '.git', '.idea', '.vscode', 'vendor', 'node_modules', 'dist', 'build', 'artifacts', 'backups', 'backup',
             'test-results', 'playwright-report', '.phpunit.cache', '.cache',
         ];
-        $copyDirectory = function (string $directory, string $relativeDirectory = '') use (&$copyDirectory, $stage, $excludedDirectories, $excludedFiles): void {
+        $sourcePublicStorage = realpath($source.'/storage/app/public');
+        $copyDirectory = function (string $directory, string $relativeDirectory = '') use (&$copyDirectory, $stage, $excludedDirectories, $excludedFiles, $sourcePublicStorage): void {
             foreach (new \DirectoryIterator($directory) as $item) {
                 if ($item->isDot()) { continue; }
                 $relative = ltrim($relativeDirectory.'/'.$item->getFilename(), '/');
@@ -193,6 +195,13 @@ POWERSHELL;
                     || preg_match('~(^|/)database/[^/]+\.(?:sqlite|sqlite3|db)$~i', $relative) === 1
                     || preg_match('~\.(?:log|tmp|temp|bak|orig)$~i', $relative) === 1
                     || preg_match('~(^|/)[^/]*(?:backup|\.old)(?:[/._-]|$)~i', $relative) === 1) { continue; }
+                // The host's public/storage link targets its own storage tree; recreate it in the generated app.
+                $resolvedPath = realpath($item->getPathname());
+                $sameAsGeneratedStorage = $resolvedPath !== false && $sourcePublicStorage !== false
+                    && (PHP_OS_FAMILY === 'Windows'
+                        ? strcasecmp($resolvedPath, $sourcePublicStorage) === 0
+                        : $resolvedPath === $sourcePublicStorage);
+                if ($relative === 'public/storage' && $sameAsGeneratedStorage) { continue; }
                 if ($item->isLink()) {
                     throw new InstallationException("The Core source contains a symbolic link that cannot be copied safely: {$relative}");
                 }

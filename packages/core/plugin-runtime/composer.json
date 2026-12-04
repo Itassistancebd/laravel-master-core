@@ -1,0 +1,30 @@
+{
+    "name": "itassistance-bd/laravel-master-core-plugin-runtime",
+    "description": "Trusted-code plugin discovery and lifecycle contracts for Laravel Master Core.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "laravel/framework": "^12.0",
+        "example/laravel-master-core-audit-logs": "^0.1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "MasterCore\\PluginRuntime\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "MasterCore\\PluginRuntime\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "MasterCore\\PluginRuntime\\Providers\\PluginRuntimeServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

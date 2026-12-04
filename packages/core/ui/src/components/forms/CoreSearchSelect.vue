@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
 import type { CoreSelectOption } from '../../types';
 
 defineOptions({ inheritAttrs: false });
@@ -21,8 +21,10 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: string | number] }>();
 const listId = `mc-select-list-${useId()}`;
 const root = ref<HTMLElement | null>(null);
+const listbox = ref<HTMLUListElement | null>(null);
 const query = ref('');
 const isOpen = ref(false);
+const openUpward = ref(false);
 const activeIndex = ref(0);
 const selectedOption = computed(() => props.options.find((option) => String(option.value) === String(props.modelValue)));
 const visibleOptions = computed(() => {
@@ -31,11 +33,50 @@ const visibleOptions = computed(() => {
     return needle ? props.options.filter((option) => option.label.toLocaleLowerCase().includes(needle)) : props.options;
 });
 
-watch(visibleOptions, () => { activeIndex.value = 0; });
+watch(visibleOptions, async () => {
+    activeIndex.value = 0;
+    if (isOpen.value) {
+        await nextTick();
+        updatePlacement();
+    }
+});
+
+function updatePlacement(): void {
+    const input = root.value?.querySelector('input[role="combobox"]');
+    const list = listbox.value;
+    if (!input || !list) return;
+
+    const inputBounds = input.getBoundingClientRect();
+    const listHeight = list.getBoundingClientRect().height;
+    const availableBelow = window.innerHeight - inputBounds.bottom;
+    const availableAbove = inputBounds.top;
+    openUpward.value = listHeight > availableBelow && availableAbove > availableBelow;
+}
+
+watch(isOpen, async (open) => {
+    if (open) {
+        await nextTick();
+        updatePlacement();
+        window.addEventListener('resize', updatePlacement);
+        window.addEventListener('scroll', updatePlacement, true);
+    } else {
+        window.removeEventListener('resize', updatePlacement);
+        window.removeEventListener('scroll', updatePlacement, true);
+        openUpward.value = false;
+    }
+});
+
+onBeforeUnmount(() => {
+    window.removeEventListener('resize', updatePlacement);
+    window.removeEventListener('scroll', updatePlacement, true);
+});
 
 function open(): void {
     if (!props.disabled) {
         query.value = '';
+        const selectedIndex = props.options.findIndex((option) => String(option.value) === String(props.modelValue));
+        // Keep the list neutral when no value is selected so ArrowDown reaches its first item.
+        activeIndex.value = selectedIndex >= 0 ? selectedIndex : -1;
         isOpen.value = true;
     }
 }
@@ -58,15 +99,16 @@ function choose(option: CoreSelectOption): void {
 
 function onKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
+        event.preventDefault();
         close();
     } else if (event.key === 'ArrowDown') {
         event.preventDefault();
-        open();
-        activeIndex.value = Math.min(activeIndex.value + 1, visibleOptions.value.length - 1);
+        if (!isOpen.value) open();
+        else if (visibleOptions.value.length) activeIndex.value = Math.min(activeIndex.value + 1, visibleOptions.value.length - 1);
     } else if (event.key === 'ArrowUp') {
         event.preventDefault();
-        open();
-        activeIndex.value = Math.max(activeIndex.value - 1, 0);
+        if (!isOpen.value) open();
+        else if (visibleOptions.value.length) activeIndex.value = Math.max(activeIndex.value - 1, 0);
     } else if (event.key === 'Enter' && isOpen.value && visibleOptions.value[activeIndex.value]) {
         event.preventDefault();
         choose(visibleOptions.value[activeIndex.value]);
@@ -82,6 +124,7 @@ function onKeydown(event: KeyboardEvent): void {
             :class="{ 'mc-control--invalid': invalid }"
             type="text"
             role="combobox"
+            aria-autocomplete="list"
             autocomplete="off"
             :value="isOpen ? query : (selectedOption?.label ?? '')"
             :placeholder="placeholder"
@@ -95,19 +138,19 @@ function onKeydown(event: KeyboardEvent): void {
             @input="query = ($event.target as HTMLInputElement).value; isOpen = true"
             @keydown="onKeydown"
         >
-        <ul v-if="isOpen" :id="listId" class="mc-select-list" role="listbox">
-            <li v-for="(option, index) in visibleOptions" :id="`${listId}-option-${index}`" :key="String(option.value)" role="none">
-                <button
-                    type="button"
-                    class="mc-select-option"
-                    :class="{ 'mc-select-option--active': index === activeIndex, 'mc-select-option--selected': String(option.value) === String(modelValue) }"
-                    role="option"
-                    :aria-selected="String(option.value) === String(modelValue)"
-                    @mousedown.prevent
-                    @click="choose(option)"
-                >
-                    {{ option.label }}
-                </button>
+        <ul v-if="isOpen" ref="listbox" :id="listId" class="mc-select-list" :class="{ 'mc-select-list--up': openUpward }" role="listbox">
+            <li
+                v-for="(option, index) in visibleOptions"
+                :id="`${listId}-option-${index}`"
+                :key="String(option.value)"
+                class="mc-select-option"
+                :class="{ 'mc-select-option--active': index === activeIndex, 'mc-select-option--selected': String(option.value) === String(modelValue) }"
+                role="option"
+                :aria-selected="String(option.value) === String(modelValue)"
+                @mousedown.prevent
+                @click="choose(option)"
+            >
+                {{ option.label }}
             </li>
             <li v-if="visibleOptions.length === 0" class="mc-select-empty" role="status">No matching options</li>
         </ul>

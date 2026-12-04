@@ -37,6 +37,7 @@ class RolesPermissionsTest extends TestCase
         $this->assertDatabaseCount('master_core_role_has_permissions', 0);
         $this->assertDatabaseCount('master_core_model_has_roles', 0);
         $this->assertDatabaseMissing('master_core_roles', ['role_key' => 'core-super-admin']);
+        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasColumn('master_core_roles', 'deleted_at'));
     }
 
     public function test_registry_alias_maps_update_users_to_edit_users(): void
@@ -311,7 +312,7 @@ class RolesPermissionsTest extends TestCase
         $this->actingAs($actor)->getJson('/api/v1/roles-permissions/permissions/available')->assertForbidden();
     }
 
-    public function test_bulk_role_delete_removes_only_eligible_roles(): void
+    public function test_bulk_role_delete_moves_only_eligible_roles_to_trash(): void
     {
         Gate::define('delete-roles', static fn () => true);
         $first = $this->roleWithPermission('bulk-first', 'view-roles');
@@ -328,8 +329,77 @@ class RolesPermissionsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.deleted', 2);
 
-        $this->assertDatabaseMissing('master_core_roles', ['id' => $first->getKey()]);
-        $this->assertDatabaseMissing('master_core_roles', ['id' => $second->getKey()]);
+        $this->assertDatabaseHas('master_core_roles', ['id' => $first->getKey()]);
+        $this->assertDatabaseHas('master_core_roles', ['id' => $second->getKey()]);
+        $this->assertNotNull(DB::table('master_core_roles')->where('id', $first->getKey())->value('deleted_at'));
+        $this->assertNotNull(DB::table('master_core_roles')->where('id', $second->getKey())->value('deleted_at'));
+        $this->assertSame(0, Role::query()->whereIn('id', $requestedIds)->count());
+        $this->assertSame(2, Role::onlyTrashed()->whereIn('id', $requestedIds)->count());
+    }
+
+    public function test_role_trash_is_permission_checked_and_restore_returns_role_to_active_list(): void
+    {
+        Gate::define('view-roles', static fn () => true);
+        Gate::define('delete-roles', static fn () => true);
+        $actor = User::factory()->create();
+        $role = (new Role)->forceFill([
+            'name' => 'Recoverable role', 'role_key' => 'recoverable-role', 'guard_name' => $this->guardName(), 'is_system' => false,
+        ]);
+        $role->save();
+        $id = $role->getKey();
+        $this->actingAs($actor)->deleteJson('/api/v1/roles-permissions/roles/'.$id)->assertOk();
+
+        $this->getJson('/api/v1/roles-permissions/roles')
+            ->assertOk()
+            ->assertJsonPath('meta.total', 0);
+        $trashResponse = $this->getJson('/api/v1/roles-permissions/roles/trash')
+            ->assertOk()
+            ->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', $id)
+            ->assertJsonPath('data.0.name', 'Recoverable role');
+        $this->assertIsString($trashResponse->json('data.0.deleted_at'));
+
+        $this->postJson('/api/v1/roles-permissions/roles/'.$id.'/restore')
+            ->assertOk()
+            ->assertJsonPath('message', 'Role restored.')
+            ->assertJsonPath('data.id', $id)
+            ->assertJsonPath('data.deleted_at', null);
+
+        $this->assertSame(1, Role::query()->whereKey($id)->count());
+        $this->assertSame(0, Role::onlyTrashed()->whereKey($id)->count());
+    }
+
+    public function test_role_trash_and_restore_require_delete_roles_permission(): void
+    {
+        $actor = User::factory()->create();
+        $role = (new Role)->forceFill([
+            'name' => 'Protected role', 'role_key' => 'protected-role', 'guard_name' => $this->guardName(), 'is_system' => false,
+        ]);
+        $role->save();
+        $role->delete();
+
+        $this->actingAs($actor)->getJson('/api/v1/roles-permissions/roles/trash')->assertForbidden();
+        $this->postJson('/api/v1/roles-permissions/roles/'.$role->getKey().'/restore')->assertForbidden();
+        $this->assertSame(0, Role::query()->whereKey($role->getKey())->count());
+    }
+
+    public function test_role_restore_rejects_active_roles_and_protected_system_roles(): void
+    {
+        Gate::define('delete-roles', static fn () => true);
+        $actor = User::factory()->create();
+        $active = (new Role)->forceFill([
+            'name' => 'Active role', 'role_key' => 'active-role', 'guard_name' => $this->guardName(), 'is_system' => false,
+        ]);
+        $active->save();
+        $this->actingAs($actor)->postJson('/api/v1/roles-permissions/roles/'.$active->getKey().'/restore')->assertNotFound();
+
+        $system = (new Role)->forceFill([
+            'name' => 'Protected system role', 'role_key' => 'protected-system-role', 'guard_name' => $this->guardName(), 'is_system' => true,
+        ]);
+        $system->save();
+        $system->delete();
+        $this->postJson('/api/v1/roles-permissions/roles/'.$system->getKey().'/restore')->assertConflict();
+        $this->assertSame(1, Role::onlyTrashed()->whereKey($system->getKey())->count());
     }
 
     public function test_role_manager_cannot_grant_a_permission_outside_its_own_access(): void
@@ -438,6 +508,57 @@ class RolesPermissionsTest extends TestCase
             'model_type' => $target->getMorphClass(),
             'model_id' => (string) $target->getKey(),
         ]);
+    }
+
+    public function test_interactive_command_creates_a_new_host_user_and_grants_core_super_admin_atomically(): void
+    {
+        $email = 'new-super-admin@example.test';
+        $password = 'SafeAdminPass123';
+        $confirmation = 'CREATE CORE SUPER ADMIN FOR '.$email;
+
+        $this->artisan('master-core:roles:create-super-admin')
+            ->expectsQuestion('Full name', 'New Core Admin')
+            ->expectsQuestion('Email address', $email)
+            ->expectsQuestion('New password (12+ characters, letters, mixed case and numbers)', $password)
+            ->expectsQuestion('Confirm password', $password)
+            ->expectsQuestion('Type "'.$confirmation.'" to continue', $confirmation)
+            ->assertExitCode(0);
+
+        $user = User::query()->where('email', $email)->firstOrFail();
+        $this->assertSame('New Core Admin', $user->name);
+        $this->assertTrue($user->is_active);
+        $this->assertTrue(\Illuminate\Support\Facades\Hash::check($password, $user->password));
+
+        $role = Role::query()->where('role_key', 'core-super-admin')->firstOrFail();
+        $this->assertDatabaseHas('master_core_model_has_roles', [
+            'role_id' => $role->getKey(),
+            'model_type' => $user->getMorphClass(),
+            'model_id' => (string) $user->getKey(),
+        ]);
+    }
+
+    public function test_interactive_super_admin_creation_rejects_duplicate_and_weak_credentials(): void
+    {
+        $existing = User::factory()->create(['email' => 'already-exists@example.test']);
+
+        $this->artisan('master-core:roles:create-super-admin')
+            ->expectsQuestion('Full name', 'Duplicate Admin')
+            ->expectsQuestion('Email address', $existing->email)
+            ->expectsQuestion('New password (12+ characters, letters, mixed case and numbers)', 'weak')
+            ->expectsQuestion('Confirm password', 'weak')
+            ->assertExitCode(1);
+
+        $this->assertDatabaseCount('users', 1);
+        $this->assertDatabaseMissing('master_core_roles', ['role_key' => 'core-super-admin']);
+    }
+
+    public function test_super_admin_account_creation_refuses_non_interactive_execution(): void
+    {
+        $this->artisan('master-core:roles:create-super-admin', ['--no-interaction' => true])
+            ->assertExitCode(1);
+
+        $this->assertDatabaseCount('users', 0);
+        $this->assertDatabaseMissing('master_core_roles', ['role_key' => 'core-super-admin']);
     }
 
     public function test_http_assignment_rejects_a_user_deactivated_after_the_controller_snapshot(): void

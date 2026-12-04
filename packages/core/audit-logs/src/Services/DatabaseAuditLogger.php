@@ -3,19 +3,57 @@
 namespace MasterCore\AuditLogs\Services;
 
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use MasterCore\AuditLogs\Contracts\AuditLogger;
+use MasterCore\AuditLogs\Contracts\ConnectionAwareAuditLogger;
 use MasterCore\AuditLogs\Support\AuditEventCatalog;
 
-final class DatabaseAuditLogger implements AuditLogger
+final class DatabaseAuditLogger implements ConnectionAwareAuditLogger
 {
-    public function __construct(private readonly AuditEventCatalog $catalog) {}
+    public const RUNTIME_TABLE = 'master_core_plugin_runtime_audit_events';
+
+    private const RUNTIME_REASON_CODES = [
+        'invalid_request',
+        'not_found',
+        'conflict',
+        'stale_generation',
+        'lease_unavailable',
+        'fence_lost',
+        'package_identity_mismatch',
+        'release_unverified',
+        'audit_unavailable',
+        'operation_failed',
+        'ambiguous_outcome',
+        'recovery_rejected',
+    ];
+
+    public function __construct(
+        private readonly AuditEventCatalog $catalog,
+        private readonly ?DatabaseManager $database = null,
+    ) {}
 
     public function record(array $event): void
+    {
+        $this->persist(DB::connection(), $event);
+    }
+
+    public function recordOn(Connection $connection, array $event): void
+    {
+        $this->persist($connection, $event);
+    }
+
+    public function recordRuntimeOn(Connection $connection, \PDO $mutationPdo, array $event): void
+    {
+        $this->persist($connection, $event, $mutationPdo);
+    }
+
+    /** @param array<string, mixed> $event */
+    private function persist(Connection $connection, array $event, ?\PDO $runtimeMutationPdo = null): void
     {
         $allowed = ['event_name', 'outcome', 'actor', 'subject', 'metadata', 'before_values', 'after_values', 'occurred_at'];
         if (array_diff(array_keys($event), $allowed)) {
@@ -28,6 +66,14 @@ final class DatabaseAuditLogger implements AuditLogger
             throw ValidationException::withMessages(['event_name' => ['The audit event is not registered.']]);
         }
 
+        $runtimeLifecycle = $definition['strict_metadata'] ?? false;
+        if ($runtimeLifecycle && (array_key_exists('actor', $event)
+            || array_key_exists('subject', $event)
+            || array_key_exists('before_values', $event)
+            || array_key_exists('after_values', $event))) {
+            throw ValidationException::withMessages(['event' => ['Runtime lifecycle audit identity and payload must use the approved metadata contract.']]);
+        }
+
         $outcome = $event['outcome'] ?? 'succeeded';
         if (! in_array($outcome, ['succeeded', 'failed', 'denied'], true)) {
             throw ValidationException::withMessages(['outcome' => ['The audit outcome is invalid.']]);
@@ -37,7 +83,39 @@ final class DatabaseAuditLogger implements AuditLogger
         $httpRequest = $request?->route() ? $request : null;
         $actor = $event['actor'] ?? ($httpRequest?->user());
         $subject = $event['subject'] ?? null;
-        $metadata = $this->safeMap((array) ($event['metadata'] ?? []), $definition['metadata']);
+        $metadataInput = $event['metadata'] ?? [];
+        if ($runtimeLifecycle) {
+            if (! is_array($metadataInput)) {
+                throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle metadata must be an object.']]);
+            }
+            $authoritativeConnection = $this->database?->connection('plugin_runtime');
+            if ($connection->getName() !== 'plugin_runtime'
+                || $authoritativeConnection === null
+                || $connection !== $authoritativeConnection
+                || $connection->transactionLevel() < 1) {
+                throw ValidationException::withMessages(['connection' => ['Runtime lifecycle audit requires the active plugin_runtime transaction connection.']]);
+            }
+            $pdo = $connection->getPdo();
+            if ($runtimeMutationPdo === null
+                || ! $pdo instanceof \PDO
+                || $pdo !== $runtimeMutationPdo
+                || ! $runtimeMutationPdo->inTransaction()) {
+                throw ValidationException::withMessages(['connection' => ['Runtime lifecycle audit requires the active plugin_runtime transaction connection.']]);
+            }
+            $metadata = $this->runtimeMetadata($metadataInput, $definition['metadata'], $definition['required_metadata'] ?? []);
+            $metadata['actor_id'] = $this->authenticatedRuntimeActorId($metadata, $httpRequest);
+            $expectedOutcome = match ($metadata['result']) {
+                'success' => 'succeeded',
+                'failed' => 'failed',
+                'rejected' => 'denied',
+            };
+            if (isset($event['outcome']) && $event['outcome'] !== $expectedOutcome) {
+                throw ValidationException::withMessages(['outcome' => ['Runtime audit outcome must match its approved result.']]);
+            }
+            $outcome = $expectedOutcome;
+        } else {
+            $metadata = $this->safeMap((array) $metadataInput, $definition['metadata']);
+        }
         $before = $this->safeMap((array) ($event['before_values'] ?? []), $definition['snapshots']);
         $after = $this->safeMap((array) ($event['after_values'] ?? []), $definition['snapshots']);
         $payload = compact('metadata', 'before', 'after');
@@ -58,8 +136,8 @@ final class DatabaseAuditLogger implements AuditLogger
             'category' => $definition['category'],
             'outcome' => $outcome,
             'source' => $source,
-            'actor_type' => $this->modelType($actor),
-            'actor_id' => $this->identifier($actor),
+            'actor_type' => $runtimeLifecycle ? $metadata['actor_type'] : $this->modelType($actor),
+            'actor_id' => $runtimeLifecycle ? $metadata['actor_id'] : $this->identifier($actor),
             'subject_type' => $this->modelType($subject),
             'subject_id' => $this->identifier($subject),
             'correlation_id' => $correlation,
@@ -75,7 +153,34 @@ final class DatabaseAuditLogger implements AuditLogger
             'created_at' => now()->utc(),
         ];
 
-        DB::table((string) config('master-core-audit-logs.table', 'master_core_audit_events'))->insert($values);
+        if ($runtimeLifecycle) {
+            if ($runtimeMutationPdo === null) {
+                throw ValidationException::withMessages(['connection' => ['Runtime lifecycle audit requires the exact mutation PDO.']]);
+            }
+            $connection->table(self::RUNTIME_TABLE)->insert([
+                'id' => $values['id'],
+                'operation_id' => $metadata['operation_id'],
+                'event_name' => $name,
+                'category' => 'plugin_runtime',
+                'outcome' => $outcome,
+                'result' => $metadata['result'],
+                'plugin_id' => $metadata['plugin_id'],
+                'composer_package' => $metadata['composer_package'],
+                'release_id' => $metadata['release_id'] ?? null,
+                'expected_generation' => $metadata['expected_generation'] ?? null,
+                'observed_generation' => $metadata['observed_generation'] ?? null,
+                'fencing_token' => $metadata['fence'] ?? null,
+                'actor_type' => $metadata['actor_type'],
+                'actor_id' => $metadata['actor_id'],
+                'reason_code' => $metadata['reason_code'] ?? null,
+                'metadata' => $values['metadata'],
+                'occurred_at' => $values['occurred_at'],
+                'created_at' => $values['created_at'],
+            ]);
+            return;
+        }
+
+        $connection->table((string) config('master-core-audit-logs.table', 'master_core_audit_events'))->insert($values);
     }
 
     /** @param list<string> $keys @return array<string, mixed> */
@@ -97,6 +202,99 @@ final class DatabaseAuditLogger implements AuditLogger
         }
 
         return $result;
+    }
+
+    /** @param list<string> $allowed @param list<string> $required @return array<string, string|int> */
+    private function runtimeMetadata(array $values, array $allowed, array $required): array
+    {
+        if (array_diff(array_keys($values), $allowed)) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle metadata contains an unapproved field.']]);
+        }
+        foreach ($required as $key) {
+            if (! array_key_exists($key, $values)) {
+                throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle metadata is incomplete.']]);
+            }
+        }
+
+        if (PHP_INT_SIZE !== 8) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle audit requires 64-bit integer support.']]);
+        }
+
+        $stringLimits = [
+            'plugin_id' => 128,
+            'composer_package' => 191,
+            'operation_id' => 36,
+            'release_id' => 191,
+            'actor_type' => 16,
+            'actor_id' => 191,
+            'reason_code' => 64,
+        ];
+        foreach ($stringLimits as $key => $limit) {
+            if (! array_key_exists($key, $values)) {
+                continue;
+            }
+            if (! is_string($values[$key]) || $values[$key] === '' || strlen($values[$key]) > $limit) {
+                throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle metadata contains an invalid string value.']]);
+            }
+        }
+
+        if (! preg_match('/^[a-z0-9]+(?:\.[a-z0-9]+)+$/D', $values['plugin_id'])
+            || ! preg_match('~^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$~D', $values['composer_package'])
+            || ! preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $values['operation_id'])
+            || ! in_array($values['actor_type'], ['web_user', 'cli_operator', 'system'], true)
+            || ! in_array($values['result'], ['success', 'failed', 'rejected'], true)) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle metadata contains an invalid identity or result.']]);
+        }
+
+        if (isset($values['release_id']) && preg_match('/[\x00-\x1F\x7F]/', $values['release_id'])) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle release identity is invalid.']]);
+        }
+
+        foreach (['expected_generation', 'observed_generation', 'fence'] as $key) {
+            if (array_key_exists($key, $values)
+                && (! is_int($values[$key]) || $values[$key] < 0)) {
+                throw ValidationException::withMessages(['metadata' => ['Runtime lifecycle counters must be nonnegative integers.']]);
+            }
+        }
+        if (array_key_exists('expected_generation', $values) !== array_key_exists('observed_generation', $values)) {
+            throw ValidationException::withMessages(['metadata' => ['Expected and observed generation must be supplied together.']]);
+        }
+
+        if ($values['result'] === 'success') {
+            if (array_key_exists('reason_code', $values)) {
+                throw ValidationException::withMessages(['metadata' => ['Successful Runtime lifecycle events cannot contain a failure reason.']]);
+            }
+            foreach (['release_id', 'expected_generation', 'observed_generation', 'fence'] as $key) {
+                if (! array_key_exists($key, $values)) {
+                    throw ValidationException::withMessages(['metadata' => ['Successful Runtime lifecycle evidence is incomplete.']]);
+                }
+            }
+        } elseif (! isset($values['reason_code']) || ! in_array($values['reason_code'], self::RUNTIME_REASON_CODES, true)) {
+            throw ValidationException::withMessages(['metadata' => ['Failed or rejected Runtime lifecycle events require an approved reason code.']]);
+        }
+
+        return $values;
+    }
+
+    /**
+     * Runtime actor identity must come from Laravel's authenticated HTTP request.
+     * CLI and system identities fail closed until their trusted resolvers exist.
+     *
+     * @param array<string, mixed> $metadata
+     */
+    private function authenticatedRuntimeActorId(array $metadata, ?\Illuminate\Http\Request $request): string
+    {
+        $user = $request?->user();
+        if ($metadata['actor_type'] !== 'web_user' || ! $user instanceof Authenticatable) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime audit actor is not authenticated by an approved identity source.']]);
+        }
+
+        $authenticatedId = $this->identifier($user);
+        if ($authenticatedId === null || ! hash_equals($authenticatedId, $metadata['actor_id'])) {
+            throw ValidationException::withMessages(['metadata' => ['Runtime audit actor identity does not match the authenticated user.']]);
+        }
+
+        return $authenticatedId;
     }
 
     private function sensitiveKey(string $key): bool

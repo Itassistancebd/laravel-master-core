@@ -1,0 +1,77 @@
+# Part 17.2 — remaining Runtime audit owner decisions
+
+**Prepared:** 2026-12-02. **Status:** decision preparation only; **no decision below is approved by this document**. Part 17.2 remains **BLOCKED**, P-04 remains **NO-GO**, and plugin activation/execution remain disabled. No database connection or operation was made.
+
+## Verified current implementation
+
+`packages/core/plugin-runtime/src/Operations/DatabaseRuntimeLifecycleWriter.php::execute()` now resolves `plugin_runtime`, obtains its PDO, and calls `assertTransactionAvailable()` before actor/eligibility, `DatabaseRuntimeOperationAdmission::admit()`, `PersistentRuntimeLeaseManager::acquire()`, or lifecycle writes. The helper rejects Laravel `transactionLevel() !== 0` or `PDO::inTransaction()` with `RuntimeOperationAdmissionException::rejected('runtime_outer_transaction_active')`; it does not call commit or rollback. `assertConnectionAvailable()` rechecks authoritative Connection/PDO identity and transaction state before admission, lease and writer transaction. `packages/core/plugin-runtime/tests/Unit/DatabaseRuntimeLifecycleWriterTest.php` has SQLite `:memory:` Laravel and raw-PDO outer-transaction tests asserting the typed reason, unchanged caller transaction/PDO and no operation/audit writes. These are bounded local tests, not target-database acceptance.
+
+The writer still passes its exact `Connection` and `getPdo()` to `ConnectionAwareAuditLogger::recordRuntimeOn()` inside the state/audit transaction. `DatabaseAuditLogger::persist()` verifies authoritative `plugin_runtime` Connection object, active Laravel transaction, exact PDO object and `PDO::inTransaction()`, then inserts through that connection. The logger and writer reconciliation still resolve `master-core-audit-logs.table` (default `master_core_audit_events`); the approved dedicated `master_core_plugin_runtime_audit_events` table, migration and read path are **not implemented**.
+
+**Late-guard source risk:** after a successful admission or lease acquisition, `assertConnectionAvailable()` can throw **before** the writer's `try`/`transaction()` block. Admission and lease use their own transactions, so an operation may already be `admitted` and a fence/lease may be held. That exception does not enter `committedEvidence()`, `confirmedNotCommitted()`, `recordFailure()` or normal lease release. An outer transaction opened by a collaborator must not be committed/rolled back by Runtime, but the persisted operation/lease require explicit reconciliation. This risk was not exercised by the two entry-guard tests.
+
+## A. Exact DDL
+
+**Source facts:** the existing Runtime ten-table migration pins `plugin_runtime`; the Audit Logs migration uses default Schema and creates the general audit envelope. `AuditEventCatalog` supplies the nine strict Runtime event names and bounded metadata keys. The [final owner review](phase17-2-runtime-audit-storage-final-owner-review.md) proposes extracted identity/counter columns plus JSON metadata; no dedicated migration exists.
+
+**Options:** (1) mirror the general audit envelope, keeping operation identity only in JSON; (2) a dedicated Runtime schema with relational operation/plugin/release/counter/actor fields and a bounded JSON envelope. Option 1 minimizes logger projection changes but makes exact operation lookup/indexing and mismatch checks depend on JSON. Option 2 supports direct reconciliation/read indexes but duplicates metadata and requires consistency validation.
+
+**Recommendation for approval:** Option 2, table `master_core_plugin_runtime_audit_events`, Plugin Runtime-owned forward migration explicitly on `plugin_runtime`, InnoDB. Proposed columns: `id CHAR(26)` PK; `operation_id CHAR(36)`, `event_name VARCHAR(40)`, `category VARCHAR(24)` fixed `plugin_runtime`, `outcome VARCHAR(16)`, `plugin_id VARCHAR(128)`, `composer_package VARCHAR(191)`, `actor_type VARCHAR(16)`, `actor_id VARCHAR(191)`, `result VARCHAR(16)`, `metadata JSON`, `occurred_at DATETIME(6)`, `created_at DATETIME(6)` all NOT NULL; nullable `release_id VARCHAR(191)`, `expected_generation BIGINT UNSIGNED`, `observed_generation BIGINT UNSIGNED`, `fencing_token BIGINT UNSIGNED`, `reason_code VARCHAR(64)`. Identity/status strings should be ASCII/`ascii_bin`; counters capped at signed-64-bit PHP max. Proposed indexes `(plugin_id,occurred_at,id)` and `(operation_id,occurred_at,id)`; exact unique key is Decision B. Application validation must enforce JSON/extracted-column equality and the current P-05 allowlist. CHECKs for category, result/outcome/reason shape and counter bounds are candidates, subject to actual generated SQL and engine qualification. No FK to operations is assumed until failure/recovery cardinality and historical rows are decided. The existing ten-table Runtime migration and default Audit Logs migration remain unchanged.
+
+**Exact owner approval requested:** “Approve the dedicated `master_core_plugin_runtime_audit_events` table, Plugin Runtime migration ownership, explicit `plugin_runtime` placement, and the proposed column/nullability/index/validation contract above as an implementation target, subject to separate generated-DDL and database qualification. Reject the general-envelope-only alternative. This is not migration execution or exact MySQL acceptance.” The owner may revise any field/constraint before approval.
+
+## B. Event uniqueness
+
+**Source facts:** audit `id` is a Core ULID distinct from lifecycle `operation_id` UUID. The writer reconciles a matching success audit by event name, outcome and metadata operation ID. Activate/Deactivate use one event name with success or failure; P-05 recovery has requested/completed/failed names. A replay must not create another success record. Source does not prove a global one-event-per-operation rule for every P-05 action.
+
+**Options:** (1) blanket `UNIQUE(operation_id,event_name,outcome)`; (2) only one **successful terminal event** per operation, while distinct requested/failure attempts retain unique event IDs and are bounded by application policy; (3) no audit uniqueness beyond event ID and rely entirely on writer idempotency. Option 1 could suppress legitimate repeated failure/recovery evidence; option 3 leaves a database duplicate-success gap.
+
+**Recommendation:** option 2. Define an explicit terminal-success discriminator (for example a nullable success-only generated or stored key) and a unique key on that key/operation ID after exact SQL review; alternatively use a named composite key proven to constrain only successful terminal rows on the target engine. Keep `id` unique for every event. Treat duplicate success insertion as reconciliation, not blind retry. Do **not** invent multiple success events for one operation. Validate P-05 failure/request cardinality separately. The precise SQL mechanism is an owner/exact-DDL choice, not settled by this review.
+
+**Exact owner approval requested:** “For each lifecycle operation identity, permit at most one committed terminal success audit event. Allow separately identified requested/failure events only under the P-05 state-machine/cardinality contract. Approve a success-only database uniqueness constraint after exact SQL qualification; do not apply blanket `(operation_id,event_name,outcome)` uniqueness without proving recovery compatibility.”
+
+## C. Read permission
+
+**Source facts:** `packages/core/roles-permissions/config/roles-permissions.php` registers code-owned `abilities`; `PermissionRegistry` normalizes these and does not accept arbitrary database permission names. Runtime routes use Sanctum, `view-plugin-management`, and throttle; existing Plugin Audit Timeline adds `view-audit-logs` and limits events to installation/configuration. General Audit Logs API and Plugin Timeline read the default `AuditEvent` model. Publication uses dedicated history permissions.
+
+**Options:** reuse `view-audit-logs` plus management; introduce a dedicated lifecycle-audit permission. The first grants a broader audience access to new sensitive lifecycle history. The second needs code registration, role assignment under normal RBAC governance and new API tests.
+
+**Recommendation:** register `view-plugin-runtime-audit` in the existing code-owned ability list, with `view-plugin-management` and `auth:sanctum` also required on a new read-only Runtime route; throttle/paginate/filter like current APIs. No implied grant to existing roles. Project only event ID, name, outcome, plugin ID, operation ID, release ID, generation/fence, safe time and a bounded reason; actor details require a separate explicit visibility decision. Do not expose raw JSON or a mutation route. Leave existing Plugin Audit Timeline and general Audit Logs API unchanged.
+
+**Exact owner approval requested:** “Approve code-owned `view-plugin-runtime-audit` as an additional required ability for a bounded read-only Runtime lifecycle audit API, combined with authentication and `view-plugin-management`. Do not auto-grant it or expose raw audit metadata.”
+
+## D. Retention and immutability
+
+**Source facts:** `PurgeExpiredAuditEventsCommand` uses the default connection/global Audit Logs table and is disabled unless explicit policy flags are set. The general `AuditEvent` model rejects model updates/deletes, but a future dedicated table would need its own write/read restrictions; a model guard alone does not prevent direct SQL mutation. Owner P-05 requires audit history integrity; Publication events are already excluded from general purge.
+
+**Options:** no Runtime purge/delete path (indefinite preservation pending policy); a separately approved bounded retention/archive process. Reusing the general purge would silently broaden deletion authority.
+
+**Recommendation:** first release has append-only Runtime writes, read-only API, no Runtime UPDATE/DELETE endpoint, no Runtime table reference in generic purge, and no scheduled Runtime purge. Restrict database account privileges where deployment evidence permits, but do not treat an application convention as immutable storage proof. A future retention/archival policy requires separate owner approval, legal/operational review and explicit tests. Reconciliation cannot depend on rows that a generic purge may remove.
+
+**Exact owner approval requested:** “Approve no automatic deletion or modification of dedicated Runtime lifecycle audit events in the first release. Keep generic Audit Logs retention scoped to its existing table. Any Runtime retention, archive or correction procedure requires a separate owner decision and preserves operation-reconciliation evidence.”
+
+## E. Historical records
+
+**Evidence limit:** repository source, migration files, tests and reviewed documents do not establish whether real Runtime lifecycle audit rows exist in any current database. The current writer targets the configurable general table, but source capability does not prove it was invoked. This task prohibits database operations; therefore historical record existence is **NOT VERIFIED**. Test fixtures and prior reports are not physical history evidence.
+
+**Options:** assume empty and skip review; unconditional backfill; or inspect exact target read-only under separate authorization, then decide whether an idempotent preservation plan is needed. The first two could lose or duplicate evidence.
+
+**Recommendation:** third option. Before any migration/routing switch, obtain separately authorized read-only inventory of both physical schemas, migration records and general audit rows limited to P-05 Runtime event names, with sanitized counts and operation IDs. If none exist, record the verified empty result and do no transfer. If rows exist, stop rollout and submit owner-approved deduplication, provenance, continuity and reconciliation plan. Never move/delete rows implicitly.
+
+**Exact owner approval requested:** “Require a separately authorized, read-only historical Runtime audit inventory before storage cutover. No backfill is presumed. Existing rows, if found, are preserved pending a separately approved migration and continuity plan.”
+
+## F. Outer-guard reconciliation
+
+**Source facts:** entry rejection occurs before admission/lease and does not alter caller transaction. Rechecks occur before admission, lease and writer transaction. The late guard after `admit()`/`acquire()` is outside `execute()`'s `try`; prior transactions may have committed. `recordFailure()` assumes an authoritative held fence and a known noncommit; `committedEvidence()` requires exact operation/state/generation/success audit. `RuntimeLifecycleExecutionResult` represents success only; exceptions carry bounded reason codes.
+
+**Options:** release the lease automatically after any late guard error; mark the operation failed/write failure audit through a new transaction; or fail closed with an explicit **reconciliation-required** outcome and no caller-transaction interference. The first two are unsafe if a collaborator opened an ambient transaction on the same PDO or if commit state is uncertain.
+
+**Recommendation:** preserve entry `runtime_outer_transaction_active`. For a late guard after admission/lease, return/throw a distinct stable `operation_reconciliation_required`-class reason without claiming rollback, success or failure audit; do not commit/roll back caller PDO or release through it. Persisted admission/lease remains subject to bounded out-of-band reconciliation using authoritative operation/fence/state/audit evidence after the caller-owned transaction is no longer active. Define the exact recovery actor, expiry/previous-owner proof and lease release path before implementation. A connection/PDO swap is a separate `runtime_connection_unavailable` condition, not proof of operation failure. Move the late guard into an explicit stage-aware error boundary without treating its error as a writer-transaction catch that blindly records failure. Exact outcome classification and recovery protocol need owner approval and tests.
+
+**Exact owner approval requested:** “For a post-admission or post-lease guard failure, require a distinct reconciliation-required outcome. Do not claim success, confirmed rollback or a failure-audit record; do not touch an ambient caller transaction or blindly release the lease. Reconcile persisted operation, fence, state, generation and audit evidence through a separately defined bounded recovery path before reuse.”
+
+## Implementation scope and database acceptance after approval
+
+After the owner records choices A–F, a separately authorized source task may add the forward migration, dedicated logger/table mapping, writer success/failure/reconciliation reads, late-guard outcome handling, code-owned permission and read-only API, plus focused unit and local integration tests. It must preserve existing general Audit Logs and Plugin Timeline behavior and keep execution disabled. Do not edit the Owner Decision Register to imply approval before the owner's explicit response.
+
+Physical acceptance requires a separately authorized isolated MariaDB 10.11.16 target and verified backup/recovery, exact generated/actual table DDL and historical inventory, production logger plus writer on one PDO/session/transaction, commit/rollback/failure injection, success-only uniqueness, permission/retention behavior and ambiguous-outcome reconciliation. OR-08 Oracle MySQL 8.4.13 qualification and OR-10 privilege-compatible lock evidence remain independent. No global `PROCESS`, `SUPER` or `FILE` privilege is a workaround. Until these gates are complete, Part 17.2 remains **BLOCKED**.

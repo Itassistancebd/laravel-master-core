@@ -12,8 +12,10 @@ const api = vi.hoisted(() => ({
     updateUserStatus: vi.fn(),
     userApiErrorMessage: vi.fn((error: unknown) => error instanceof Error ? error.message : 'Request failed.'),
 }));
+const dashboardApi = vi.hoisted(() => ({ get: vi.fn() }));
 
 vi.mock('../api', () => api);
+vi.mock('axios', () => ({ default: dashboardApi }));
 
 const meta = { current_page: 1, per_page: 25, total: 0, last_page: 1, from: null, to: null };
 const capabilities = {
@@ -26,6 +28,7 @@ async function mountPage() {
     const router = createRouter({
         history: createMemoryHistory(),
         routes: [
+            { path: '/app', component: placeholder },
             { path: '/', component: UserListPage },
             { path: '/app/users/create', component: placeholder },
             { path: '/app/users/:user/edit', component: placeholder },
@@ -45,6 +48,7 @@ describe('UserListPage', () => {
         api.getCapabilities.mockResolvedValue(capabilities);
         api.listUsers.mockResolvedValue({ users: [], meta });
         api.exportUsers.mockResolvedValue(new Blob(['users'], { type: 'text/csv' }));
+        dashboardApi.get.mockResolvedValue({ data: { data: { access: { users: true }, metrics: { users: 12, active_users: 10, inactive_users: 2 } } } });
     });
 
     it('sends search input to the server and renders the shared table', async () => {
@@ -55,7 +59,46 @@ describe('UserListPage', () => {
 
         expect(api.listUsers).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'Ada', page: 1, per_page: 25 }), false, expect.any(AbortSignal));
         expect(wrapper.text()).toContain('Users');
+        expect(wrapper.get('[aria-label="Breadcrumb"]').text()).toContain('User Management');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('Total Users');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('12');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('10');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('2');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('Unverified Users');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('0');
         expect(wrapper.text()).toContain('No records match your search.');
+        expect(wrapper.findAll('.mc-users-page__metric')).toHaveLength(4);
+        expect(wrapper.findAll('.mc-users-page__panel')).toHaveLength(1);
+        expect(wrapper.find('.mc-users-page__filters').exists()).toBe(true);
+        expect(wrapper.find('.mc-users-page__panel').text()).toContain('Existing Users');
+        expect(wrapper.get('a[href="/app/users/trash"]').text()).toContain('Trash');
+        expect(wrapper.get('a[href="/app/users/create"]').text()).toContain('New User');
+    });
+
+    it('uses the filtered API total when dashboard user metrics are not authorized', async () => {
+        dashboardApi.get.mockResolvedValueOnce({ data: { data: { access: { users: false }, metrics: { users: null, active_users: null, inactive_users: null } } } });
+        api.listUsers.mockResolvedValue({ users: [], meta: { ...meta, total: 4 } });
+        const wrapper = await mountPage();
+
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('Total Users');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('—');
+        expect(wrapper.get('[aria-label="User summary"]').text()).toContain('Unverified Users');
+        expect(wrapper.findAll('.mc-users-page__metric')).toHaveLength(4);
+        expect(api.listUsers).toHaveBeenCalledWith({ email_verified: 'unverified', per_page: 10 });
+    });
+
+    it('refreshes the current user list and summary metrics', async () => {
+        const wrapper = await mountPage();
+        api.listUsers.mockClear();
+        dashboardApi.get.mockClear();
+
+        await wrapper.get('[aria-label="Refresh users"]').trigger('click');
+        await flushPromises();
+
+        expect(api.listUsers).toHaveBeenCalledTimes(2);
+        expect(api.listUsers).toHaveBeenCalledWith(expect.objectContaining({ page: 1, per_page: 25 }), false, expect.any(AbortSignal));
+        expect(api.listUsers).toHaveBeenCalledWith({ email_verified: 'unverified', per_page: 10 });
+        expect(dashboardApi.get).toHaveBeenCalledTimes(1);
     });
 
     it('shows API authorization failures in the table error state', async () => {

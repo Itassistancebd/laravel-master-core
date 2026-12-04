@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { CoreButton, CoreConfirmDialog, CoreDataTable, CoreField, CoreTextInput, CoreToast } from '@itassistance-bd/ui';
 import type { CoreDataTableColumn } from '@itassistance-bd/ui';
@@ -17,7 +17,6 @@ const users = ref<ManagedUser[]>([]);
 const capabilities = ref<UserCapabilities | null>(null);
 const selectedIds = ref<Array<string | number>>([]);
 const visibleColumnKeys = ref(columns.map((column) => column.key));
-const filters = reactive({ search: '' });
 const sort = reactive({ by: 'created_at', direction: 'desc' as 'asc' | 'desc' });
 const meta = ref<UserPageMeta>({ current_page: 1, per_page: 25, total: 0, last_page: 1, from: null, to: null });
 const loading = ref(false);
@@ -26,13 +25,14 @@ const toast = ref('');
 const pendingRestore = ref<string | number | null>(null);
 const permanentUser = ref<ManagedUser | null>(null);
 const confirmation = ref('');
-let searchTimer: ReturnType<typeof setTimeout> | undefined;
+const permanentDeleteTrigger = ref<HTMLElement | null>(null);
+let appShellInertBeforeDialog: boolean | null = null;
 let activeController: AbortController | null = null;
 let latestRequest = 0;
 let lastRequestKey = '';
 
 function requestKey(): string {
-    return JSON.stringify({ search: filters.search.trim(), sort_by: sort.by, sort_direction: sort.direction, page: meta.value.current_page, per_page: meta.value.per_page });
+    return JSON.stringify({ sort_by: sort.by, sort_direction: sort.direction, page: meta.value.current_page, per_page: meta.value.per_page });
 }
 
 async function load(force = false): Promise<void> {
@@ -47,7 +47,6 @@ async function load(force = false): Promise<void> {
     error.value = '';
     try {
         const result = await listUsers({
-            search: filters.search.trim() || undefined,
             sort_by: sort.by,
             sort_direction: sort.direction,
             page: meta.value.current_page,
@@ -64,24 +63,66 @@ async function load(force = false): Promise<void> {
     }
 }
 
-function clearSearchTimer(): void {
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
-    searchTimer = undefined;
+onBeforeUnmount(() => { latestRequest++; activeController?.abort(); });
+
+watch(permanentUser, async (user, previousUser) => {
+    if (user) {
+        await nextTick();
+        permanentDialog.value?.querySelector<HTMLElement>('input:not(:disabled)')?.focus();
+        const appShell = document.querySelector<HTMLElement>('.mc-admin');
+        if (appShell && appShellInertBeforeDialog === null) {
+            appShellInertBeforeDialog = appShell.inert;
+            appShell.inert = true;
+        }
+    } else if (previousUser) {
+        restorePermanentDialogBackground();
+        const trigger = permanentDeleteTrigger.value;
+        permanentDeleteTrigger.value = null;
+        await nextTick();
+        if (trigger?.isConnected) trigger.focus();
+    }
+}, { flush: 'post' });
+
+const permanentDialog = ref<HTMLElement | null>(null);
+
+function restorePermanentDialogBackground(): void {
+    const appShell = document.querySelector<HTMLElement>('.mc-admin');
+    if (appShell && appShellInertBeforeDialog !== null) appShell.inert = appShellInertBeforeDialog;
+    appShellInertBeforeDialog = null;
 }
 
-function applySearch(): void {
-    clearSearchTimer();
-    selectedIds.value = [];
-    meta.value.current_page = 1;
-    void load();
+function handlePermanentDialogKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        permanentUser.value = null;
+        return;
+    }
+    if (event.key !== 'Tab') return;
+
+    const dialog = permanentDialog.value;
+    if (!dialog) return;
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!first || !last) {
+        event.preventDefault();
+        dialog.focus();
+    } else if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+    }
 }
 
-watch(() => filters.search, () => {
-    clearSearchTimer();
-    searchTimer = setTimeout(applySearch, 350);
-});
+function openPermanentDelete(user: ManagedUser, event: MouseEvent): void {
+    permanentDeleteTrigger.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    permanentUser.value = user;
+    confirmation.value = '';
+}
 
-onBeforeUnmount(() => { clearSearchTimer(); latestRequest++; activeController?.abort(); });
+onBeforeUnmount(restorePermanentDialogBackground);
 
 onMounted(async () => {
     try { capabilities.value = await getCapabilities(); } catch { capabilities.value = null; }
@@ -91,9 +132,6 @@ onMounted(async () => {
 function changePage(page: number): void { meta.value.current_page = page; selectedIds.value = []; void load(); }
 function changeSize(size: number): void { if (size === meta.value.per_page) return; meta.value.per_page = size; meta.value.current_page = 1; void load(); }
 function changeSort(key: string, direction: 'asc' | 'desc'): void { if (!columns.some((column) => column.key === key && column.sortable)) return; sort.by = key; sort.direction = direction; meta.value.current_page = 1; selectedIds.value = []; void load(); }
-function search(): void { applySearch(); }
-function clearFilters(): void { filters.search = ''; applySearch(); }
-
 async function restoreSelected(ids: Array<string | number>): Promise<void> {
     loading.value = true;
     try {
@@ -137,18 +175,20 @@ async function forceDelete(): Promise<void> {
 </script>
 
 <template>
-    <section class="grid gap-5">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-            <div><h2 class="text-xl font-semibold text-slate-900">Trash</h2><p class="mt-1 text-sm text-slate-600">Restore accounts or permanently remove one after confirmation.</p></div>
-            <RouterLink class="text-sm text-blue-700 hover:underline" to="/app/users">Back to users</RouterLink>
-        </div>
-        <form class="flex flex-wrap items-end gap-4 rounded-lg border border-slate-200 bg-white p-4" @submit.prevent="search">
-            <CoreField v-slot="{ id }" class="min-w-64 flex-1" label="Search trashed users"><CoreTextInput :id="id" v-model="filters.search" placeholder="Name or email" /></CoreField>
-        </form>
-        <div v-if="selectedIds.length && capabilities?.restore" class="flex flex-wrap items-center gap-3 rounded-lg bg-blue-50 p-3">
+    <section class="mc-users-page mc-users-page--trash">
+        <header class="mc-users-page__header">
+            <div><h1 class="mc-users-page__heading">Trash</h1><p class="mc-users-page__description">Restore accounts or permanently remove one after confirmation.</p></div>
+            <RouterLink class="mc-button mc-button--secondary inline-flex items-center gap-2" to="/app/users">
+                <svg viewBox="0 0 24 24" aria-hidden="true" class="size-4 fill-none stroke-current" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5m7 7-7-7 7-7" /></svg>
+                <span>Back to users</span>
+            </RouterLink>
+        </header>
+        <div v-if="selectedIds.length && capabilities?.restore" class="mc-users-page__bulk-actions">
             <span class="text-sm text-blue-900">{{ selectedIds.length }} selected</span>
             <CoreButton variant="secondary" :loading="loading" @click="restoreSelected(selectedIds)">Restore selected</CoreButton>
         </div>
+        <p class="mc-users-page__table-scroll-cue" aria-hidden="true">Scroll horizontally to view all columns.</p>
+        <div class="mc-users-page__table-region">
         <CoreDataTable
             v-model:selected-ids="selectedIds"
             v-model:visible-column-keys="visibleColumnKeys"
@@ -163,12 +203,10 @@ async function forceDelete(): Promise<void> {
             :sort-by="sort.by"
             :sort-direction="sort.direction"
             preference-key="master-core.users-trash"
-            :active-filter-count="Number(Boolean(filters.search.trim()))"
             empty-message="Trash is empty."
             @update:page="changePage"
             @update:per-page="changeSize"
             @update:sort="changeSort"
-            @reset-filters="clearFilters"
         >
             <template #error>
                 <div class="mc-table__state mc-table__state--error" role="alert">
@@ -183,22 +221,59 @@ async function forceDelete(): Promise<void> {
                     <button v-if="capabilities?.restore" class="mc-icon-action" type="button" :aria-label="`Restore ${row.name}`" data-tooltip="Restore" title="Restore" @click="pendingRestore = row.id">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.6 6.4M3 4v7h7"/><path d="M12 7v5l3 2"/></svg>
                     </button>
-                    <button v-if="capabilities?.force_delete" class="text-red-700 hover:underline" type="button" @click="permanentUser = row; confirmation = ''">Delete permanently</button>
+                    <button v-if="capabilities?.force_delete" class="text-red-700 hover:underline" type="button" @click="openPermanentDelete(row, $event)">Delete permanently</button>
                 </div>
             </template>
         </CoreDataTable>
+        </div>
         <CoreToast v-if="toast" :message="toast" @dismiss="toast = ''" />
         <CoreConfirmDialog :open="pendingRestore !== null" title="Restore this user?" message="The account will return to the active user list with its previous active or inactive status." confirm-label="Restore" @cancel="pendingRestore = null" @confirm="restoreOne" />
         <Teleport to="body">
             <div v-if="permanentUser" class="fixed inset-0 z-50 grid place-items-center bg-slate-950/50 p-4" @click.self="permanentUser = null">
-                <section class="w-full max-w-lg rounded-lg bg-white p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="force-delete-title">
+                <section ref="permanentDialog" class="mc-force-delete-dialog" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="force-delete-title" @keydown="handlePermanentDialogKeydown">
                     <h3 id="force-delete-title" class="text-lg font-semibold text-slate-900">Permanently delete this user?</h3>
                     <p class="mt-2 text-sm text-slate-600">This cannot be undone. Enter <strong>{{ permanentUser.email }}</strong> to confirm. Recent password confirmation is also required.</p>
                     <div class="mt-5"><CoreField v-slot="{ id }" label="Confirm email address" required><CoreTextInput :id="id" v-model="confirmation" autocomplete="off" /></CoreField></div>
                     <p v-if="error" class="mt-3 text-sm text-red-800" role="alert">{{ error }}</p>
-                    <div class="mt-6 flex justify-end gap-3"><CoreButton variant="secondary" @click="permanentUser = null">Cancel</CoreButton><CoreButton variant="danger" :loading="loading" :disabled="confirmation !== permanentUser.email" @click="forceDelete">Delete permanently</CoreButton></div>
+                    <div class="mc-force-delete-dialog__actions"><CoreButton variant="secondary" @click="permanentUser = null">Cancel</CoreButton><CoreButton variant="danger" :loading="loading" :disabled="confirmation !== permanentUser.email" @click="forceDelete">Delete permanently</CoreButton></div>
                 </section>
             </div>
         </Teleport>
     </section>
 </template>
+
+<style scoped>
+/* The dialog is teleported to body, so its component owns the token styling directly. */
+.mc-force-delete-dialog {
+    background: var(--mc-surface);
+    border: 1px solid var(--mc-line);
+    border-radius: var(--mc-radius-card);
+    box-shadow: var(--mc-shadow-float);
+    max-height: min(90vh, 42rem);
+    max-width: 32rem;
+    overflow: auto;
+    padding: clamp(20px, 4vw, 28px);
+    width: 100%;
+}
+
+.mc-force-delete-dialog h3 {
+    color: var(--mc-ink);
+    font-size: var(--mc-type-card-title);
+    line-height: 1.35;
+    margin: 0;
+}
+
+.mc-force-delete-dialog > p {
+    color: var(--mc-muted);
+    font-size: var(--mc-type-body);
+    margin: var(--mc-space-3) 0 0;
+}
+
+.mc-force-delete-dialog__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--mc-space-2);
+    justify-content: flex-end;
+    margin-top: var(--mc-space-5);
+}
+</style>

@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
     selectedIds?: Array<string | number>;
     visibleColumnKeys?: string[];
     loading?: boolean;
+    retainRowsWhileLoading?: boolean;
     error?: string;
     sortBy?: string;
     sortDirection?: 'asc' | 'desc';
@@ -34,6 +35,7 @@ const props = withDefaults(defineProps<{
     rowKey: 'id',
     selectedIds: () => [],
     loading: false,
+    retainRowsWhileLoading: false,
     error: '',
     sortBy: '',
     sortDirection: 'asc',
@@ -54,6 +56,7 @@ const emit = defineEmits<{
 }>();
 
 const slots = useSlots();
+const keepsCurrentRows = computed(() => props.retainRowsWhileLoading && props.rows.length > 0);
 const internalVisibleColumnKeys = ref<string[]>([]);
 const visibleColumns = computed(() => {
     const visible = new Set(props.visibleColumnKeys ?? (internalVisibleColumnKeys.value.length ? internalVisibleColumnKeys.value : props.columns.map((column) => column.key)));
@@ -153,9 +156,10 @@ function sort(column: CoreDataTableColumn): void {
 </script>
 
 <template>
-    <section class="mc-table" aria-label="Data table">
+    <section class="mc-table" aria-label="Data table" :aria-busy="loading">
         <div class="mc-table__toolbar">
             <p class="mc-table__count" aria-live="polite">Showing {{ from }}–{{ to }} of {{ total }}</p>
+            <span v-if="loading && keepsCurrentRows" class="mc-table__updating" role="status">Updating results…</span>
             <div class="mc-table__toolbar-actions">
                 <button v-if="activeFilterCount > 0" type="button" class="mc-table__tool-button" @click="emit('reset-filters')">Clear filters ({{ activeFilterCount }})</button>
                 <button v-if="exportEnabled" type="button" class="mc-table__tool-button" :disabled="rows.length === 0" @click="exportRows(rows, '-current-page')">Export current page</button>
@@ -182,10 +186,10 @@ function sort(column: CoreDataTableColumn): void {
         <slot v-if="error" name="error">
             <p class="mc-table__state mc-table__state--error" role="alert">{{ error }}</p>
         </slot>
-        <p v-else-if="loading" class="mc-table__state" role="status" aria-live="polite">Loading records…</p>
+        <p v-else-if="loading && !keepsCurrentRows" class="mc-table__state" role="status" aria-live="polite">Loading records…</p>
         <p v-else-if="rows.length === 0" class="mc-table__state" role="status">{{ emptyMessage }}</p>
 
-        <div v-else class="mc-table__scroll">
+        <div v-if="rows.length > 0 && (!loading || keepsCurrentRows)" class="mc-table__scroll">
             <table>
                 <thead>
                     <tr>
@@ -199,8 +203,8 @@ function sort(column: CoreDataTableColumn): void {
                         </th>
                         <th scope="col" class="mc-table__serial">SL</th>
                         <th v-for="column in visibleColumns" :key="column.key" scope="col" :aria-sort="sortBy === column.key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
-                            <button v-if="column.sortable" type="button" class="mc-table__sort" @click="sort(column)">
-                                {{ column.label }}<span class="mc-table__sort-indicator" aria-hidden="true">{{ sortBy === column.key ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : '' }}</span>
+                            <button v-if="column.sortable" type="button" class="mc-table__sort" :disabled="loading" @click="sort(column)">
+                                {{ column.label }}<span class="mc-table__sort-indicator" aria-hidden="true">{{ sortBy === column.key ? (sortDirection === 'asc' ? ' ↑' : ' ↓') : ' ↕' }}</span>
                             </button>
                             <span v-else>{{ column.label }}</span>
                         </th>

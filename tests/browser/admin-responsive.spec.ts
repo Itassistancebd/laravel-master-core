@@ -103,7 +103,7 @@ test('responsive Admin navigation does not expose the removed Categories feature
         await page.goto('/app');
 
         if (viewport.width <= 760) {
-            await page.getByRole('button', { name: 'Expand navigation' }).click();
+            await page.getByRole('button', { name: 'Open navigation' }).click();
             await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
             await expect(page.getByRole('link', { name: 'Categories' })).toHaveCount(0);
             await page.getByRole('button', { name: 'User Management' }).click();
@@ -119,4 +119,81 @@ test('responsive Admin navigation does not expose the removed Categories feature
             await expect(page).toHaveURL(/\/app\/users$/);
         }
     }
+});
+
+test('mobile drawer backdrop, inert state and focus restoration work at supported widths @responsive', async ({ page }) => {
+    const auditViewports = [320, 375, 390, 425, 768, 820, 1024, 1440];
+    await login(page, 'admin');
+
+    for (const width of auditViewports) {
+        await setViewport(page, width, 900);
+        await page.goto('/app');
+
+        const sidebar = page.locator('#mc-admin-sidebar');
+        const dashboardLink = page.getByRole('link', { name: 'Dashboard' });
+        if (width <= 760) {
+            const menuTrigger = page.locator('.mc-admin__menu-button');
+            await expect(sidebar).toHaveJSProperty('inert', true);
+
+            await menuTrigger.focus();
+            await page.keyboard.press('Tab');
+            expect(await sidebar.evaluate((element) => element.contains(document.activeElement))).toBe(false);
+
+            await menuTrigger.click();
+            await expect(sidebar).toHaveJSProperty('inert', false);
+            await expect(dashboardLink).toBeVisible();
+            expect(await sidebar.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+
+            await page.locator('.mc-admin__scrim').click({ position: { x: width - 8, y: 100 } });
+            await expect(menuTrigger).toHaveAttribute('aria-expanded', 'false');
+            await expect(menuTrigger).toBeFocused();
+            await expect(sidebar).toHaveJSProperty('inert', true);
+
+            await menuTrigger.click();
+            expect(await sidebar.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+            await page.keyboard.press('Escape');
+            await expect(menuTrigger).toHaveAttribute('aria-expanded', 'false');
+            await expect(menuTrigger).toBeFocused();
+        } else {
+            await expect(sidebar).toHaveJSProperty('inert', false);
+            await expect(dashboardLink).toBeVisible();
+        }
+    }
+});
+
+test('topbar quick navigation, profile and notification popovers close on outside pointer input', async ({ page }) => {
+    await login(page, 'admin');
+    await page.goto('/app');
+    const outside = page.locator('.mc-admin__content h1').first();
+
+    await page.getByRole('button', { name: 'Quick navigation' }).click();
+    await expect(page.locator('.mc-admin__app-menu')).toBeVisible();
+    await outside.click();
+    await expect(page.locator('.mc-admin__app-menu')).toHaveCount(0);
+
+    await page.locator('.mc-admin__profile').click();
+    await expect(page.locator('#mc-profile-menu')).toBeVisible();
+    await outside.click();
+    await expect(page.locator('#mc-profile-menu')).toHaveCount(0);
+
+    await page.locator('.mc-admin__notification-trigger').click();
+    await expect(page.locator('#mc-notification-panel')).toBeVisible();
+    await outside.click();
+    await expect(page.locator('#mc-notification-panel')).toHaveCount(0);
+});
+
+test('native Admin filter options use a readable system font and preserve their labels', async ({ page }) => {
+    await login(page, 'admin');
+    await page.goto('/app/users');
+    const status = page.locator('.mc-users-page__filters select').first();
+    await expect(status).toBeVisible();
+    const optionData = await status.locator('option').evaluateAll((options) => options.map((option) => ({
+        label: option.textContent?.trim(),
+        font: getComputedStyle(option).fontFamily,
+    })));
+
+    expect(optionData.map(({ label }) => label)).toEqual(['All statuses', 'Active', 'Inactive']);
+    expect(optionData.every(({ font }) => font.includes('system-ui'))).toBe(true);
+    await status.selectOption('active');
+    await expect(status).toHaveValue('active');
 });

@@ -210,6 +210,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@itassistance-bd/auth": "^0.1.0",
+        "@itassistance-bd/roles-permissions": "^0.1.0",
         "@itassistance-bd/ui": "^0.1.0",
         "axios": "^1.11.0",
         "vue-router": "^4.6.3"

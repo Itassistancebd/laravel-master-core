@@ -2,6 +2,8 @@
 
 This roadmap records repository phase history and the Core Completion Campaign separately. The campaign's phase numbers came from its request and do not rename the repository's historical package phases.
 
+**Current Part 17 local-development view (2026-12-02):** [Part 17 development roadmap dashboard](phase17-development-roadmap-dashboard.md). It retains the original six stages and separates active development, genuine development blockers, security NO-GO gates and deferred production deployment. Historical records below remain unchanged.
+
 ## Core Completion Campaign (2026-11-17)
 
 | Campaign phase | Scope | Repository record | Status | Exit condition still open |

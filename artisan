@@ -6,6 +6,24 @@ use Symfony\Component\Console\Input\ArgvInput;
 
 define('LARAVEL_START', microtime(true));
 
+// Verify the release before Composer autoload or Laravel bootstrap.
+require __DIR__.'/bootstrap/release_integrity.php';
+$releaseIntegrity = MasterCoreReleaseIntegrityVerifier::verify(__DIR__);
+if ($releaseIntegrity->isFailure()) {
+    fwrite(STDERR, "Application release verification failed.\n");
+    exit(78);
+}
+define('MASTER_CORE_RELEASE_VERIFICATION_STATUS', $releaseIntegrity->isProductionVerified()
+    ? 'PRODUCTION_VERIFIED'
+    : 'NON_PRODUCTION_UNVERIFIED');
+if ($releaseIntegrity->isProductionVerified() && is_string($releaseIntegrity->releaseId)) {
+    define('MASTER_CORE_VERIFIED_RELEASE_ID', $releaseIntegrity->releaseId);
+}
+
+// Process-local handoff of the actual verifier-issued result. The Provider
+// Guard validates issuance and evidence authenticity before provider loading.
+$GLOBALS['master_core_verified_release_result'] = $releaseIntegrity;
+
 // Register the Composer autoloader...
 require __DIR__.'/vendor/autoload.php';
 

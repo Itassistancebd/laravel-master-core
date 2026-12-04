@@ -55,7 +55,23 @@ final class RoleManager
                 throw new ConflictHttpException('Remove the role assignments and permissions before deleting this role.');
             }
             $locked->delete();
-            $this->audit('role.deleted', $actor, $locked, ['role_key' => $locked->role_key]);
+            $this->audit('role.trashed', $actor, $locked, ['role_key' => $locked->role_key]);
+        });
+    }
+
+    /** Restore a previously trashed ordinary role without changing its grants or identity. */
+    public function restore(Role $role, ?Authenticatable $actor = null): void
+    {
+        $this->assertOrdinaryRole($role);
+
+        DB::transaction(function () use ($role, $actor): void {
+            $locked = Role::withTrashed()->lockForUpdate()->findOrFail($role->getKey());
+            if (! $locked->trashed()) {
+                throw new ConflictHttpException('This role is not in the trash.');
+            }
+
+            $locked->restore();
+            $this->audit('role.restored', $actor, $locked, ['role_key' => $locked->role_key]);
         });
     }
 

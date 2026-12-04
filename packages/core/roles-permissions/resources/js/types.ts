@@ -15,6 +15,7 @@ export interface RoleRecord {
     permissions_count: number;
     members_count: number;
     created_at: string | null;
+    deleted_at?: string | null;
     permission_ids?: number[];
 }
 

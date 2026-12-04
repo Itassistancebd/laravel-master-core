@@ -3,6 +3,7 @@ import axios from 'axios';
 import { createApp } from 'vue';
 import AdminApp from './admin/AdminApp.vue';
 import { createAdminAuthRouter } from './admin/router';
+import { preloadAdminBranding } from './admin/branding';
 import '@itassistance-bd/ui/styles.css';
 import '@itassistance-bd/auth/style.css';
 import '@itassistance-bd/user-management/style.css';
@@ -27,9 +28,11 @@ if (mountPoint) {
         axios.defaults.headers.common['X-CSRF-TOKEN'] = csrfToken;
     }
 
-    createApp(AdminApp).use(createAdminAuthRouter(
-        mountPoint,
-        mountPoint.dataset.apiBase ?? '/api/v1/settings',
-        mountPoint.dataset.authApiBase ?? '/api/v1/auth',
-    )).mount(mountPoint);
+    void preloadAdminBranding(mountPoint).finally(() => {
+        createApp(AdminApp).use(createAdminAuthRouter(
+            mountPoint,
+            mountPoint.dataset.apiBase ?? '/api/v1/settings',
+            mountPoint.dataset.authApiBase ?? '/api/v1/auth',
+        )).mount(mountPoint);
+    });
 }

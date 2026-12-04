@@ -21,4 +21,19 @@ describe('CoreMultiSelect', () => {
 
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([['en', 'bn']]);
     });
+
+    it('moves the active option to the first item with ArrowDown and keeps options non-focusable', async () => {
+        const wrapper = mount(CoreMultiSelect, {
+            props: { id: 'roles', modelValue: [], options: [{ value: 'admin', label: 'Admin' }, { value: 'editor', label: 'Editor' }] },
+        });
+
+        const input = wrapper.get('[role="combobox"]');
+        await input.trigger('focus');
+        await input.trigger('keydown', { key: 'ArrowDown' });
+        await input.trigger('keydown', { key: 'Enter' });
+
+        expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([['admin']]);
+        expect(wrapper.find('[role="option"]').element.tagName).toBe('LI');
+        expect(wrapper.find('[role="option"]').attributes('tabindex')).toBeUndefined();
+    });
 });

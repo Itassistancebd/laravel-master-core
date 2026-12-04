@@ -43,4 +43,18 @@ describe('CoreSearchSelect', () => {
 
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['BDT']);
     });
+
+    it('selects the first option on ArrowDown when there is no current selection', async () => {
+        const wrapper = mount(CoreSearchSelect, {
+            props: { id: 'role', modelValue: null, options: [{ value: 'admin', label: 'Admin' }, { value: 'editor', label: 'Editor' }] },
+        });
+
+        const input = wrapper.get('[role="combobox"]');
+        await input.trigger('focus');
+        await input.trigger('keydown', { key: 'ArrowDown' });
+        expect(wrapper.find('[role="option"]').element.tagName).toBe('LI');
+        await input.trigger('keydown', { key: 'Enter' });
+
+        expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['admin']);
+    });
 });

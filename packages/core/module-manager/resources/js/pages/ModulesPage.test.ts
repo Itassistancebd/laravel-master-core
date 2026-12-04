@@ -19,6 +19,15 @@ const moduleRecord = {
     dependencies: [{ package_name: 'laravel/framework', installed: true }],
     provider_loaded: true, readiness_status: 'runtime_not_verified', documentation: 'packages/core/foundation/README.md',
 };
+const uninstalledModule = {
+    ...moduleRecord,
+    key: 'core-mail',
+    name: 'Mail',
+    installation: { installed: false, version: null },
+    dependencies: [{ package_name: 'example/missing-adapter', installed: false }],
+    provider_loaded: false,
+    readiness_status: 'dependency_missing' as const,
+};
 
 describe('Module Registry page', () => {
     it('registers an authenticated read-only route with the required permission', () => {
@@ -28,7 +37,9 @@ describe('Module Registry page', () => {
     });
 
     it('lists modules and provides read-only detail access', async () => {
-        api.listModules.mockResolvedValue({ modules: [moduleRecord], meta: { current_page: 1, last_page: 1, per_page: 10, total: 1 } });
+        api.listModules.mockImplementation(({ per_page }: { per_page: number }) => Promise.resolve(per_page === 100
+            ? { modules: [moduleRecord, uninstalledModule], meta: { current_page: 1, last_page: 1, per_page: 100, total: 2 } }
+            : { modules: [moduleRecord], meta: { current_page: 1, last_page: 1, per_page: 10, total: 1 } }));
         api.getModule.mockResolvedValue(moduleRecord);
         const wrapper = mount(ModulesPage, {
             global: {
@@ -44,6 +55,10 @@ describe('Module Registry page', () => {
 
         expect(wrapper.text()).toContain('Foundation');
         expect(wrapper.text()).toContain('Runtime not verified');
+        expect(wrapper.text()).toContain('Total Modules2');
+        expect(wrapper.text()).toContain('Installed1');
+        expect(wrapper.text()).toContain('Not Installed1');
+        expect(wrapper.text()).toContain('Dependency Issues1');
         const viewButton = wrapper.findAll('button').find((button) => button.text() === 'View');
         expect(viewButton).toBeDefined();
         await viewButton!.trigger('click');

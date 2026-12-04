@@ -1,0 +1,31 @@
+# Deny package paths by default; allow only reviewed Runtime production surfaces.
+/* export-ignore
+/.gitattributes -export-ignore
+/composer.json -export-ignore
+/routes/ -export-ignore
+/src/ -export-ignore
+/database/migrations/2026_11_23_000000_create_master_core_plugin_runtime_tables.php -export-ignore
+
+# Explicit development and non-production exclusions.
+/tests/ export-ignore
+/scripts/ export-ignore
+/development/ export-ignore
+/backup/ export-ignore
+/backups/ export-ignore
+/phpunit.xml export-ignore
+/phpunit.mysql.xml export-ignore
+/.phpunit.result.cache export-ignore
+/PLUGIN_PACKAGES.md export-ignore
+/database/migrations/2026_11_28_000000_create_master_core_plugin_publication_tables.php export-ignore
+**/.env* export-ignore
+**/*.env export-ignore
+**/*.bak export-ignore
+**/*.backup export-ignore
+**/*.old export-ignore
+**/*.orig export-ignore
+**/*.tmp export-ignore
+**/*.swp export-ignore
+**/*.swo export-ignore
+**/*.save export-ignore
+**/*.rej export-ignore
+**/*~ export-ignore

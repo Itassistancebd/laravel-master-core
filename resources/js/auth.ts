@@ -3,6 +3,7 @@ import axios from 'axios';
 import { createApp } from 'vue';
 import AdminApp from './admin/AdminApp.vue';
 import { createAdminAuthRouter } from './admin/router';
+import { preloadAdminBranding } from './admin/branding';
 import '@itassistance-bd/ui/styles.css';
 // Keep production styles explicit for each selected feature package; Vite loads SFC styles in development.
 import '@itassistance-bd/auth/style.css';
@@ -22,17 +23,22 @@ if (mountPoint) {
     axios.defaults.withCredentials = true;
     axios.defaults.withXSRFToken = true;
     axios.defaults.headers.common.Accept = 'application/json';
-    const csrfToken = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content;
-
-    if (csrfToken) axios.defaults.headers.common['X-CSRF-TOKEN'] = csrfToken;
 
     const page = mountPoint.dataset.page ?? 'application';
     if (page === 'application' && !window.location.pathname.startsWith('/app')) {
         window.history.replaceState({}, '', '/app');
     }
 
-    createApp(AdminApp, {
-        resetToken: mountPoint.dataset.token ?? '',
-        resetEmail: mountPoint.dataset.email ?? '',
-    }).use(createAdminAuthRouter(mountPoint)).mount(mountPoint);
+    const mountAdminApp = (): void => {
+        createApp(AdminApp, {
+            resetToken: mountPoint.dataset.token ?? '',
+            resetEmail: mountPoint.dataset.email ?? '',
+        }).use(createAdminAuthRouter(mountPoint)).mount(mountPoint);
+    };
+
+    if (page === 'application') {
+        void preloadAdminBranding(mountPoint).finally(mountAdminApp);
+    } else {
+        mountAdminApp();
+    }
 }

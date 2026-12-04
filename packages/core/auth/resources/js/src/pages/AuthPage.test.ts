@@ -52,8 +52,16 @@ describe('Authentication screens', () => {
         const { wrapper, router } = await openPage('/login?redirect=%2F%2Fevil.example');
 
         expect(wrapper.text()).toContain('Sign in');
-        expect(wrapper.get('label[for]').text()).toContain('Email address');
+        expect(wrapper.get('.auth-login__brand').text()).toContain('A Powerful Core for Your Applications');
+        expect(wrapper.text()).toContain('Modular & Extensible');
+        expect(wrapper.get('label[for]').text()).toContain('Email Address');
         expect(wrapper.get('input[type="password"]').attributes('autocomplete')).toBe('current-password');
+        expect(wrapper.find('.auth-login__form-logo').exists()).toBe(true);
+        await wrapper.get('.auth-login__password-toggle').trigger('click');
+        expect(wrapper.get('.auth-login__password').attributes('type')).toBe('text');
+        expect(wrapper.get('.auth-login__password-toggle').attributes('aria-label')).toBe('Hide password');
+        await wrapper.get('.auth-login__password-toggle').trigger('click');
+        await wrapper.get('.auth-login__remember input').setValue(true);
         await wrapper.get('input[type="email"]').setValue('test@example.test');
         await wrapper.get('input[type="password"]').setValue('StrongPass123');
         await wrapper.get('form').trigger('submit');
@@ -61,7 +69,7 @@ describe('Authentication screens', () => {
 
         expect(axiosMock.get).toHaveBeenCalledWith('/sanctum/csrf-cookie', { withCredentials: true });
         expect(axiosMock.post).toHaveBeenCalledWith('/login', {
-            email: 'test@example.test', password: 'StrongPass123', remember: false,
+            email: 'test@example.test', password: 'StrongPass123', remember: true,
         });
         expect(router.currentRoute.value.fullPath).toBe('/app');
     });
@@ -81,6 +89,23 @@ describe('Authentication screens', () => {
 
         expect(wrapper.get('[role="alert"]').text()).toContain('provided credentials');
         expect(wrapper.text()).toContain('Forgot your password?');
+    });
+
+    it('shows the loading state and ignores repeated sign-in submissions', async () => {
+        api.get.mockResolvedValue({ data: { data: { id: 7, name: 'Test User', email: 'test@example.test', email_verified_at: null } } });
+        let resolveLogin: ((value: unknown) => void) | undefined;
+        axiosMock.post.mockImplementation(() => new Promise((resolve) => { resolveLogin = resolve; }));
+        const { wrapper } = await openPage('/login');
+        await wrapper.get('input[type="email"]').setValue('test@example.test');
+        await wrapper.get('input[type="password"]').setValue('StrongPass123');
+
+        await wrapper.get('form').trigger('submit');
+        expect(wrapper.get('.auth-login__submit').attributes('disabled')).toBeDefined();
+        await wrapper.get('form').trigger('submit');
+        expect(axiosMock.post).toHaveBeenCalledTimes(1);
+
+        resolveLogin?.({ data: { redirect: '/app' } });
+        await flushPromises();
     });
 
     it('posts a reset link request without disclosing account status in the UI', async () => {
@@ -142,6 +167,77 @@ describe('Authentication screens', () => {
         expect(axiosMock.post).toHaveBeenCalledWith('/logout');
         expect(router.currentRoute.value.path).toBe('/login');
         expect(authenticatedUser.value).toBeNull();
+    });
+
+    it('renders the account security hierarchy from returned sessions and account verification state', async () => {
+        authenticatedUser.value = { id: 7, name: 'Test User', email: 'test@example.test', email_verified_at: '2026-11-22T08:00:00Z' };
+        api.get.mockResolvedValueOnce({ data: { data: [
+            { id: 'current-hash', ip_address: '192.0.2.20', user_agent: 'QA Browser', current: true },
+            { id: 'other-hash', ip_address: null, user_agent: 'QA Test Session', current: false },
+        ] } });
+
+        const { wrapper } = await openPage('/app/account-security');
+        await flushPromises();
+
+        expect(wrapper.get('h1').text()).toBe('Account Security');
+        expect(wrapper.get('[aria-label="Account security summary"]').findAll('.mc-account-security__metric')).toHaveLength(4);
+        expect(wrapper.text()).toContain('Sessions listed');
+        expect(wrapper.text()).toContain('This device');
+        expect(wrapper.text()).toContain('Verified');
+        expect(wrapper.get('[aria-label="Signed-in sessions"]').findAll('li')).toHaveLength(2);
+        expect(wrapper.get('[aria-label="Signed-in sessions"]').text()).toContain('192.0.2.20');
+        expect(wrapper.findAll('button').some((button) => button.text().includes('Revoke session'))).toBe(true);
+        expect(wrapper.find('a[href="/app/notifications"]').exists()).toBe(true);
+        expect(wrapper.find('a[href="/email/verify"]').exists()).toBe(true);
+        expect(wrapper.text()).not.toContain('Two-factor authentication');
+    });
+
+    it('keeps the database-driver unsupported state explicit without claiming there are no sessions', async () => {
+        authenticatedUser.value = { id: 7, name: 'Test User', email: 'test@example.test', email_verified_at: null };
+        api.get.mockRejectedValueOnce({ response: { status: 501 } });
+
+        const { wrapper } = await openPage('/app/account-security');
+        await flushPromises();
+
+        expect(wrapper.get('[role="status"]').text()).toContain('database session driver');
+        expect(wrapper.text()).toContain('Unavailable');
+        expect(wrapper.text()).toContain('Not verified');
+        expect(wrapper.text()).not.toContain('No other session records are available.');
+    });
+
+    it('announces a session load failure and recovers when refreshed', async () => {
+        authenticatedUser.value = { id: 7, name: 'Test User', email: 'test@example.test', email_verified_at: null };
+        api.get.mockRejectedValueOnce({ response: { status: 500 } })
+            .mockResolvedValueOnce({ data: { data: [] } });
+
+        const { wrapper } = await openPage('/app/account-security');
+        await flushPromises();
+        expect(wrapper.get('[role="alert"]').text()).toContain('Sessions could not be loaded');
+
+        await wrapper.get('button.mc-button--secondary').trigger('click');
+        await flushPromises();
+
+        expect(api.get).toHaveBeenCalledTimes(2);
+        expect(wrapper.findAll('[role="alert"]').map((alert) => alert.text())).toEqual([]);
+        expect(wrapper.text()).toContain('Available');
+    });
+
+    it('revokes only the selected non-current session and refreshes the inventory', async () => {
+        authenticatedUser.value = { id: 7, name: 'Test User', email: 'test@example.test', email_verified_at: null };
+        api.get.mockResolvedValueOnce({ data: { data: [
+            { id: 'current-hash', ip_address: null, user_agent: 'Current QA Browser', current: true },
+            { id: 'other-hash', ip_address: '192.0.2.21', user_agent: 'Other QA Browser', current: false },
+        ] } });
+        api.delete.mockResolvedValue({ data: { message: 'Session revoked.' } });
+        const { wrapper } = await openPage('/app/account-security');
+        await flushPromises();
+
+        await wrapper.get('button.mc-button--danger').trigger('click');
+        await flushPromises();
+
+        expect(api.delete).toHaveBeenCalledWith('/sessions/other-hash');
+        expect(api.delete).not.toHaveBeenCalledWith('/sessions/current-hash');
+        expect(api.get).toHaveBeenCalledTimes(2);
     });
 
     it('shows the notification count badge on the existing account surface when configured', async () => {

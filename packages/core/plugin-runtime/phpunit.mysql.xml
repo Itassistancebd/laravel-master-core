@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/bootstrap.php" colors="true">
+    <testsuites>
+        <testsuite name="Plugin Runtime MySQL Integration">
+            <file>tests/Integration/DatabaseActivationSnapshotRepositoryMySqlTest.php</file>
+        </testsuite>
+    </testsuites>
+    <php>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="CI" value="true" force="true"/>
+        <env name="PLUGIN_RUNTIME_MYSQL_TEST_ALLOW_DDL" value="1" force="true"/>
+    </php>
+</phpunit>

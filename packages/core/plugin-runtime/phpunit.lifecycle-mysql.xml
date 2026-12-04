@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/bootstrap.php" colors="true" cacheResult="false">
+    <testsuites>
+        <testsuite name="Opt-in isolated Runtime lifecycle MySQL">
+            <file>tests/Integration/IsolatedRuntimeLifecycleMySqlTest.php</file>
+        </testsuite>
+    </testsuites>
+    <php>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="DB_CONNECTION" value="sqlite" force="true"/>
+        <env name="DB_DATABASE" value=":memory:" force="true"/>
+        <env name="DB_URL" value="" force="true"/>
+        <env name="PLUGIN_RUNTIME_TEST_SOURCE" value="workspace" force="true"/>
+    </php>
+</phpunit>

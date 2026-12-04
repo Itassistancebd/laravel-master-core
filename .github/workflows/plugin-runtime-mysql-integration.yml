@@ -1,0 +1,61 @@
+name: Plugin Runtime MySQL repository integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-runtime-mysql-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  mysql-integration:
+    name: Plugin Runtime repository tests / MySQL 8.4.13
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.4.13
+        env:
+          MYSQL_ROOT_PASSWORD: runtime-root-${{ github.run_id }}-${{ github.run_attempt }}-ephemeral
+          MYSQL_DATABASE: plugin_runtime_ci_${{ github.run_id }}_${{ github.run_attempt }}
+          MYSQL_USER: runtime-user-${{ github.run_id }}-${{ github.run_attempt }}
+          MYSQL_PASSWORD: runtime-user-pass-${{ github.run_id }}-${{ github.run_attempt }}-ephemeral
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+          --health-start-period=20s
+    steps:
+      - name: Check out the workflow revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up PHP with PDO_MYSQL
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+
+      - name: Install project dependencies without application scripts
+        run: composer install --no-interaction --prefer-dist --no-progress --no-scripts
+
+      - name: Run isolated Plugin Runtime MySQL repository integration tests
+        env:
+          CI: 'true'
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: plugin_runtime_ci_${{ github.run_id }}_${{ github.run_attempt }}
+          DB_USERNAME: runtime-user-${{ github.run_id }}-${{ github.run_attempt }}
+          DB_PASSWORD: runtime-user-pass-${{ github.run_id }}-${{ github.run_attempt }}-ephemeral
+          DB_URL: ''
+          PLUGIN_RUNTIME_MYSQL_TEST_DATABASE: plugin_runtime_ci_${{ github.run_id }}_${{ github.run_attempt }}
+        run: vendor/bin/phpunit --configuration packages/core/plugin-runtime/phpunit.mysql.xml

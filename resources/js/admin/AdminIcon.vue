@@ -5,6 +5,7 @@ const paths: Record<string, string[]> = {
     menu: ['M4 6h16', 'M4 12h16', 'M4 18h16'],
     plus: ['M12 5v14', 'M5 12h14'],
     arrow: ['M5 12h14', 'm12 5 7 7-7 7'],
+    'arrow-up': ['M12 19V5', 'm5 12 7-7 7 7'],
     grid: ['M3 3h8v8H3z', 'M13 3h8v5h-8z', 'M13 10h8v11h-8z', 'M3 13h8v8H3z'],
     apps: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
     calendar: ['M8 2v4', 'M16 2v4', 'M3 9h18', 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'],

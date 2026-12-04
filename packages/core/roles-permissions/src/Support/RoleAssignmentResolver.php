@@ -58,7 +58,14 @@ final class RoleAssignmentResolver
     {
         $registry = app(PermissionRegistry::class);
         if ($this->hasSuperAdmin($user)) {
-            return array_keys($registry->all());
+            $permissions = array_keys($registry->all());
+            foreach ($permissions as $index => $ability) {
+                if ($registry->requiresExplicitAssignment($ability) && ! $this->hasExplicitPermission($user, $ability)) {
+                    unset($permissions[$index]);
+                }
+            }
+
+            return array_values($permissions);
         }
 
         $guard = app(HostUserModelResolver::class)->guardName();

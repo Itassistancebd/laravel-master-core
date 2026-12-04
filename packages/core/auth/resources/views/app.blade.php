@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ config('app.name', 'Laravel Master Core') }} - Authentication</title>
+    @php($masterCoreFaviconUrl = app(\MasterCore\Settings\Services\SettingsManager::class)->publicSettings()['branding']['favicon_url'] ?? null)
+    @if (is_string($masterCoreFaviconUrl) && $masterCoreFaviconUrl !== '')
+        <link rel="icon" type="image/png" href="{{ $masterCoreFaviconUrl }}" data-master-core-favicon>
+    @endif
     @vite(['resources/css/app.css', 'resources/js/auth.ts'])
 </head>
 <body>
@@ -22,6 +26,7 @@
          data-audit-logs-api-base="{{ url('/'.trim(implode('/', array_filter([config('master-core.api_prefix', 'api'), config('master-core.api_version', 'v1'), 'audit-logs'])), '/')) }}"
          data-system-health-api-base="{{ url('/'.trim(implode('/', array_filter([config('master-core.api_prefix', 'api'), config('master-core.api_version', 'v1'), 'system-health'])), '/')) }}"
          data-notifications-api-base="{{ url('/'.trim(implode('/', array_filter([config('master-core.api_prefix', 'api'), config('master-core.api_version', 'v1'), 'notifications'])), '/')) }}"
+         data-settings-public-api-base="{{ route('master-core.settings.public') }}"
          data-dashboard-api-base="{{ url('/'.trim(implode('/', array_filter([config('master-core.api_prefix', 'api'), config('master-core.api_version', 'v1'), 'core', 'dashboard'])), '/')) }}"></div>
 </body>
 </html>

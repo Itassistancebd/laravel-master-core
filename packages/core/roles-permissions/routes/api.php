@@ -11,11 +11,13 @@ Route::prefix('roles-permissions')->middleware(['api', 'auth:sanctum'])->group(f
         ->name('master-core.roles-permissions.me');
 
     Route::get('/roles', [RolesController::class, 'index'])->middleware('can:view-roles')->name('master-core.roles.index');
+    Route::get('/roles/trash', [RolesController::class, 'trash'])->middleware('can:delete-roles')->name('master-core.roles.trash');
     Route::post('/roles', [RolesController::class, 'store'])->middleware('can:create-roles')->name('master-core.roles.store');
     Route::post('/roles/bulk-delete', [RolesController::class, 'bulkDestroy'])->middleware('can:delete-roles')->name('master-core.roles.bulk-destroy');
     Route::get('/roles/{role}', [RolesController::class, 'show'])->middleware('can:view-roles')->name('master-core.roles.show');
     Route::put('/roles/{role}', [RolesController::class, 'update'])->middleware('can:edit-roles')->name('master-core.roles.update');
     Route::delete('/roles/{role}', [RolesController::class, 'destroy'])->middleware('can:delete-roles')->name('master-core.roles.destroy');
+    Route::post('/roles/{role}/restore', [RolesController::class, 'restore'])->middleware('can:delete-roles')->name('master-core.roles.restore');
     Route::put('/roles/{role}/permissions', [RolesController::class, 'syncPermissions'])
         ->middleware('can:edit-roles')->name('master-core.roles.permissions.sync');
 

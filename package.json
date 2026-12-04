@@ -27,6 +27,7 @@
         "test:e2e:report": "playwright show-report",
         "php:check": "node scripts/check-php-runtime.mjs",
         "release:npm:dry-run": "node scripts/prepare-npm-release.mjs",
+        "release:all": "node scripts/publish-npm-batch.mjs",
         "validate:npm:local-consumer": "node scripts/validate-npm-local-consumer.mjs",
         "check:package-identities": "node scripts/check-package-identities.mjs"
     },

@@ -7,11 +7,15 @@ use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\MySqlGrammar;
 use MasterCore\AuditLogs\Contracts\AuditLogger;
 use MasterCore\AuditLogs\Listeners\AuthenticationAuditListener;
 use MasterCore\AuditLogs\Models\AuditEvent;
@@ -24,6 +28,7 @@ use MasterCore\Settings\Services\SettingsManager;
 use MasterCore\UserManagement\Actions\UserLifecycleManager;
 use Mockery;
 use RuntimeException;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 final class AuditLogsTest extends TestCase
@@ -219,6 +224,148 @@ final class AuditLogsTest extends TestCase
         $this->actingAs($user)->getJson('/api/v1/audit-logs')->assertForbidden();
         $this->assertSame(405, $this->actingAs($user)->putJson('/api/v1/audit-logs')->status());
         $this->assertSame(405, $this->actingAs($user)->deleteJson('/api/v1/audit-logs/'.$id)->status());
+    }
+
+    public function test_audit_search_treats_like_metacharacters_as_literal_text_across_filters(): void
+    {
+        $user = User::factory()->create();
+        $insertEvent = static function (string $eventName, string $correlationId, string $actorId = '1', string $subjectId = '2'): string {
+            $id = (string) Str::ulid();
+            DB::table('master_core_audit_events')->insert([
+                'id' => $id,
+                'event_name' => $eventName,
+                'category' => str_starts_with($eventName, 'user.') ? 'roles_permissions' : 'authentication',
+                'outcome' => 'succeeded',
+                'source' => 'test',
+                'actor_id' => $actorId,
+                'subject_id' => $subjectId,
+                'correlation_id' => $correlationId,
+                'occurred_at' => now()->utc(),
+                'created_at' => now()->utc(),
+            ]);
+
+            return $id;
+        };
+
+        $roleSyncId = $insertEvent('user.roles_synced', 'trace-role-sync');
+        $percentId = $insertEvent('auth.login.succeeded', 'trace-100%-complete');
+        $backslashId = $insertEvent('auth.logout', 'path\\segment');
+        $this->assertNotSame($roleSyncId, $percentId);
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?category=roles_permissions&outcome=succeeded&event_name=user.roles_synced&actor_id=1&subject_id=2&search=user.roles_synced')
+            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $roleSyncId);
+
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?search=roles_synced')
+            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $roleSyncId);
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?search=%25')
+            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $percentId);
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?search='.rawurlencode('path\\segment'))
+            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $backslashId);
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?search=login')
+            ->assertOk()->assertJsonPath('meta.total', 1);
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?search=no-such-event')
+            ->assertOk()->assertJsonPath('meta.total', 0);
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?category=authentication&outcome=succeeded&actor_id=1&subject_id=2')
+            ->assertOk()->assertJsonPath('meta.total', 2);
+
+        // MySQL is supported by this project. Verify its grammar preserves the explicit escape clause
+        // without opening a connection to the configured MySQL database.
+        $connection = DB::connection();
+        $mysqlQuery = new Builder($connection, new MySqlGrammar($connection), $connection->getPostProcessor());
+        $mysqlQuery->from('master_core_audit_events')->whereRaw("event_name LIKE ? ESCAPE '!'", ['%user!_roles%']);
+        $this->assertStringContainsString("LIKE ? ESCAPE '!'", $mysqlQuery->toSql());
+        $this->assertSame(['%user!_roles%'], $mysqlQuery->getBindings());
+    }
+
+    public function test_date_only_filters_cover_full_utc_days_with_combined_filters_and_pagination(): void
+    {
+        config(['app.timezone' => 'UTC']);
+        $user = User::factory()->create();
+        $insertEvent = static function (string $eventName, string $occurredAt, string $actorId = '1', string $subjectId = '2'): string {
+            $id = (string) Str::ulid();
+            DB::table('master_core_audit_events')->insert([
+                'id' => $id,
+                'event_name' => $eventName,
+                'category' => str_starts_with($eventName, 'user.') ? 'roles_permissions' : 'authentication',
+                'outcome' => 'succeeded',
+                'source' => 'test',
+                'actor_id' => $actorId,
+                'subject_id' => $subjectId,
+                'occurred_at' => $occurredAt,
+                'created_at' => $occurredAt,
+            ]);
+
+            return $id;
+        };
+
+        $insertEvent('auth.login.succeeded', '2026-11-22 00:00:00');
+        $roleSyncIds = [];
+        for ($second = 20; $second < 32; $second++) {
+            $roleSyncIds[] = $insertEvent('user.roles_synced', sprintf('2026-11-22 20:52:%02d', $second));
+        }
+        $insertEvent('auth.logout', '2026-11-22 23:59:59');
+        $insertEvent('auth.login.failed', '2026-11-21 23:59:59');
+        $insertEvent('auth.logout', '2026-11-23 12:00:00');
+        $insertEvent('auth.logout', '2026-11-24 00:00:00');
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?from=2026-11-22&to=2026-11-22')
+            ->assertOk()->assertJsonPath('meta.total', 14);
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?from=2026-11-22&to=2026-11-22&category=roles_permissions&outcome=succeeded&event_name=user.roles_synced&actor_id=1&subject_id=2&search=user.roles_synced&per_page=10&page=1')
+            ->assertOk()->assertJsonPath('meta.total', 12)->assertJsonPath('meta.per_page', 10)
+            ->assertJsonPath('meta.from', 1)->assertJsonPath('meta.to', 10)->assertJsonCount(10, 'data');
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?from=2026-11-22&to=2026-11-22&category=roles_permissions&outcome=succeeded&event_name=user.roles_synced&actor_id=1&subject_id=2&search=user.roles_synced&per_page=10&page=2')
+            ->assertOk()->assertJsonPath('meta.total', 12)->assertJsonPath('meta.current_page', 2)
+            ->assertJsonPath('meta.from', 11)->assertJsonPath('meta.to', 12)->assertJsonCount(2, 'data');
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?from=2026-11-22&to=2026-11-23')
+            ->assertOk()->assertJsonPath('meta.total', 15);
+
+        // Freeze before the Nov 23/24 fixtures. The default 90-day range still includes the Nov 21 fixture.
+        $previousTestNow = Carbon::getTestNow();
+        Carbon::setTestNow(Carbon::parse('2026-11-22 23:59:59', 'UTC'));
+        try {
+            $this->actingAs($user)->getJson('/api/v1/audit-logs')
+                ->assertOk()->assertJsonPath('meta.total', 15);
+        } finally {
+            Carbon::setTestNow($previousTestNow);
+        }
+        $this->actingAs($user)->getJson('/api/v1/audit-logs?from=not-a-date&to=2026-11-22')
+            ->assertUnprocessable();
+
+        $this->assertCount(12, $roleSyncIds);
+    }
+
+    public function test_date_only_filters_use_the_application_timezone_before_utc_storage_comparison(): void
+    {
+        config(['app.timezone' => 'Asia/Dhaka']);
+        $user = User::factory()->create();
+        foreach ([
+            '2026-11-21 17:59:59', // Before Nov 22 in Asia/Dhaka.
+            '2026-11-21 18:00:00', // Start of Nov 22 in Asia/Dhaka.
+            '2026-11-22 17:59:59', // End of Nov 22 in Asia/Dhaka.
+            '2026-11-22 18:00:00', // Start of Nov 23 in Asia/Dhaka.
+        ] as $occurredAt) {
+            DB::table('master_core_audit_events')->insert([
+                'id' => (string) Str::ulid(),
+                'event_name' => 'auth.login.succeeded',
+                'category' => 'authentication',
+                'outcome' => 'succeeded',
+                'source' => 'test',
+                'occurred_at' => $occurredAt,
+                'created_at' => $occurredAt,
+            ]);
+        }
+
+        $this->actingAs($user)
+            ->getJson('/api/v1/audit-logs?from=2026-11-22&to=2026-11-22')
+            ->assertOk()->assertJsonPath('meta.total', 2);
     }
 
     public function test_retention_purge_is_disabled_until_a_policy_is_explicitly_configured(): void

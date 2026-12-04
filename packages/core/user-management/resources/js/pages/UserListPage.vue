@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import axios from 'axios';
 import { RouterLink } from 'vue-router';
 import { CoreButton, CoreConfirmDialog, CoreDataTable, CoreField, CoreTextInput, CoreToast } from '@itassistance-bd/ui';
 import type { CoreDataTableColumn } from '@itassistance-bd/ui';
@@ -32,6 +33,10 @@ const confirmOpen = ref(false);
 const importOpen = ref(false);
 const exporting = ref(false);
 const activeFilterCount = () => Number(Boolean(filters.search.trim())) + Number(Boolean(filters.status)) + Number(Boolean(filters.email_verified));
+const userInitials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toLocaleUpperCase() ?? '').join('');
+const userMetrics = ref<{ users: number | null; active_users: number | null; inactive_users: number | null; unverified_users: number | null } | null>(null);
+const metricsLoading = ref(true);
+const dashboardApiBase = document.querySelector<HTMLElement>('#master-core-auth')?.dataset.dashboardApiBase ?? '/api/v1/core/dashboard';
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let activeController: AbortController | null = null;
 let latestRequest = 0;
@@ -107,11 +112,42 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
     try { capabilities.value = await getCapabilities(); } catch { capabilities.value = null; }
-    await load();
+    await Promise.all([load(), loadUserMetrics()]);
 });
+
+async function loadUserMetrics(): Promise<void> {
+    metricsLoading.value = true;
+    const [dashboard, unverified] = await Promise.allSettled([
+        axios.get<{ data: { access: { users: boolean }; metrics: { users: number | null; active_users: number | null; inactive_users: number | null } } }>(dashboardApiBase),
+        // The endpoint accepts its configured page sizes only; ten rows still returns the full filtered total.
+        listUsers({ email_verified: 'unverified', per_page: 10 }),
+    ]);
+    const totals = dashboard.status === 'fulfilled' && dashboard.value.data.data.access.users
+        ? dashboard.value.data.data.metrics
+        : null;
+
+    userMetrics.value = {
+        users: totals?.users ?? null,
+        active_users: totals?.active_users ?? null,
+        inactive_users: totals?.inactive_users ?? null,
+        unverified_users: unverified.status === 'fulfilled' ? unverified.value.meta.total : null,
+    };
+    metricsLoading.value = false;
+}
+
+const metricCards = () => [
+    { label: 'Total Users', value: userMetrics.value?.users, detail: userMetrics.value?.users == null ? 'Not available to this account' : 'Registered accounts', tone: 'blue', icon: 'users' },
+    { label: 'Active Users', value: userMetrics.value?.active_users, detail: userMetrics.value?.active_users == null ? 'Not available to this account' : 'Accounts enabled to sign in', tone: 'green', icon: 'active' },
+    { label: 'Inactive Users', value: userMetrics.value?.inactive_users, detail: userMetrics.value?.inactive_users == null ? 'Not available to this account' : 'Accounts currently disabled', tone: 'neutral', icon: 'inactive' },
+    { label: 'Unverified Users', value: userMetrics.value?.unverified_users, detail: userMetrics.value?.unverified_users == null ? 'Could not load verification total' : 'Accounts awaiting email verification', tone: 'amber', icon: 'unverified' },
+] as const;
 
 function search(): void {
     applyFilters();
+}
+
+async function refreshUsers(): Promise<void> {
+    await Promise.all([load(true), loadUserMetrics()]);
 }
 
 async function exportFilteredUsers(): Promise<void> {
@@ -144,6 +180,7 @@ function importCompleted(result: UserImportResult): void {
     toast.value = `Import complete: ${result.imported} imported, ${result.skipped} skipped, ${result.failed} failed.`;
     toastVariant.value = result.failed > 0 ? 'error' : 'success';
     void load(true);
+    void loadUserMetrics();
 }
 
 function clearFilters(): void {
@@ -210,6 +247,7 @@ async function confirmAction(): Promise<void> {
         confirmOpen.value = false;
         pending.value = null;
         await load(true);
+        await loadUserMetrics();
     } catch (exception) {
         toast.value = userApiErrorMessage(exception);
         toastVariant.value = 'error';
@@ -220,35 +258,64 @@ async function confirmAction(): Promise<void> {
 </script>
 
 <template>
-    <section class="grid gap-5">
-        <div class="flex flex-wrap items-end justify-between gap-4">
-            <div><h2 class="text-xl font-semibold text-slate-900">Users</h2><p class="mt-1 text-sm text-slate-600">Search, review, and manage host application accounts.</p></div>
-            <div class="flex flex-wrap items-center gap-2">
-                <CoreButton variant="secondary" :disabled="exporting || !capabilities?.export" :loading="exporting" :aria-describedby="!capabilities?.export ? 'user-csv-permission-note' : undefined" :title="!capabilities?.export ? 'Requires export-users authorization' : 'Export filtered users'" @click="exportFilteredUsers">Export Users</CoreButton>
-                <CoreButton variant="secondary" :disabled="!capabilities?.import || !capabilities?.create" :aria-describedby="!capabilities?.import || !capabilities?.create ? 'user-csv-permission-note' : undefined" :title="!capabilities?.import || !capabilities?.create ? 'Requires import-users and create-users authorization' : 'Import users from CSV'" @click="importOpen = true">Import Users</CoreButton>
-                <RouterLink v-if="capabilities?.create" class="mc-button mc-button--primary" to="/app/users/create">Create User</RouterLink>
+    <section class="mc-users-page mc-users-page--list">
+        <nav class="mc-users-page__breadcrumbs" aria-label="Breadcrumb">
+            <RouterLink to="/app" aria-label="Workspace">
+                <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+                <span>Workspace</span>
+            </RouterLink>
+            <span aria-hidden="true">›</span><span>User Management</span><span aria-hidden="true">›</span><span aria-current="page">Users</span>
+        </nav>
+        <header class="mc-users-page__page-heading">
+            <span class="mc-users-page__heading-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8m2 2a5 5 0 0 1 3 4.6V20"/></svg></span>
+            <div><h1>Users</h1><p>Search, review, and manage application users.</p></div>
+        </header>
+        <section v-if="capabilities?.view" class="mc-users-page__metrics" aria-label="User summary" :aria-busy="metricsLoading">
+            <article v-for="metric in metricCards()" :key="metric.label" class="mc-users-page__metric">
+                <span class="mc-users-page__metric-icon" :class="`mc-users-page__metric-icon--${metric.tone}`" aria-hidden="true">
+                    <svg v-if="metric.icon === 'users'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8m2 2a5 5 0 0 1 3 4.6V20"/></svg>
+                    <svg v-else-if="metric.icon === 'active'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 4a4 4 0 0 1 0 8m2 2a5 5 0 0 1 3 4.6V20"/><path d="m16 19 2 2 4-4"/></svg>
+                    <svg v-else-if="metric.icon === 'inactive'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 4a4 4 0 0 0 0 8m2 2a5 5 0 0 1 3 4.6V20"/><path d="M16 18h5"/></svg>
+                    <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/><path d="M17 3v4m-2-2h4"/></svg>
+                </span>
+                <div class="mc-users-page__metric-copy"><h2>{{ metric.label }}</h2><strong aria-live="polite">{{ metric.value == null ? (metricsLoading ? '…' : '—') : metric.value.toLocaleString() }}</strong></div>
+                <span class="mc-users-page__metric-detail">{{ metricsLoading && metric.value == null ? 'Loading account total' : metric.detail }}</span>
+            </article>
+        </section>
+        <section v-if="capabilities?.view" class="mc-users-page__panel" aria-labelledby="users-list-title">
+            <header class="mc-users-page__panel-heading">
+                <div class="mc-users-page__panel-title">
+                    <span class="mc-users-page__panel-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 4a4 4 0 0 0 0 8m2 2a5 5 0 0 1 3 4.6V20"/></svg></span>
+                    <div><h2 id="users-list-title">Existing Users</h2><p>Search and manage application accounts.</p></div>
+                </div>
+                <div class="mc-users-page__actions">
+                    <RouterLink v-if="capabilities.view" class="mc-users-page__trash-action" to="/app/users/trash"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3"/></svg>Trash</RouterLink>
+                    <CoreButton class="mc-users-page__export-action" variant="secondary" :disabled="exporting || !capabilities.export" :loading="exporting" :aria-describedby="!capabilities.export ? 'user-csv-permission-note' : undefined" :title="!capabilities.export ? 'Requires export-users authorization' : 'Export filtered users'" @click="exportFilteredUsers"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v3h14v-3"/></svg>Export Users</CoreButton>
+                    <CoreButton class="mc-users-page__import-action" variant="secondary" :disabled="!capabilities.import || !capabilities.create" :aria-describedby="!capabilities.import || !capabilities.create ? 'user-csv-permission-note' : undefined" :title="!capabilities.import || !capabilities.create ? 'Requires import-users and create-users authorization' : 'Import users from CSV'" @click="importOpen = true"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0 4 4m-4-4L8 8M5 14v5h14v-5"/></svg>Import Users</CoreButton>
+                    <RouterLink v-if="capabilities.create" class="mc-button mc-button--secondary mc-users-page__create-action" to="/app/users/create"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>New User</RouterLink>
+                </div>
+            </header>
+            <p v-if="!capabilities.export || !capabilities.import || !capabilities.create" id="user-csv-permission-note" class="mc-users-page__permission-note" role="note">
+                <span v-if="!capabilities.export">Export requires the <code>export-users</code> permission. </span>
+                <span v-if="!capabilities.import || !capabilities.create">Import requires the <code>import-users</code> permission and <code>create-users</code> authorization.</span>
+            </p>
+            <form class="mc-users-page__filters" role="search" @submit.prevent="search">
+                <CoreField v-slot="{ id }" label="Search users"><CoreTextInput :id="id" v-model="filters.search" placeholder="Name or email" /></CoreField>
+                <CoreField v-slot="{ id }" label="Account status"><select :id="id" v-model="filters.status" class="mc-control"><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></CoreField>
+                <CoreField v-slot="{ id }" label="Email verification"><select :id="id" v-model="filters.email_verified" class="mc-control"><option value="">All users</option><option value="verified">Verified</option><option value="unverified">Unverified</option></select></CoreField>
+                <CoreButton type="button" variant="secondary" aria-label="Refresh users" title="Refresh users" :loading="loading || metricsLoading" @click="refreshUsers">
+                    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-4L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.9 4L20 15"/><path d="M20 20v-5h-5"/></svg>
+                    <span>Refresh users</span>
+                </CoreButton>
+            </form>
+            <div v-if="selectedIds.length && capabilities.status" class="mc-users-page__bulk-actions" role="group" aria-label="Bulk user actions">
+                <span>{{ selectedIds.length }} selected</span>
+                <CoreButton variant="secondary" :loading="loading" @click="ask('bulk:activate')">Activate</CoreButton>
+                <CoreButton variant="secondary" :loading="loading" @click="ask('bulk:deactivate')">Deactivate</CoreButton>
+                <CoreButton v-if="capabilities.delete" variant="danger" :loading="loading" @click="ask('bulk:trash')">Move to trash</CoreButton>
             </div>
-        </div>
-        <p v-if="!capabilities || !capabilities.export || !capabilities.import || !capabilities.create" id="user-csv-permission-note" class="-mt-2 text-sm text-slate-600" role="note">
-            <span v-if="!capabilities">Import/export access could not be verified. Retry after checking your session.</span>
-            <span v-else-if="!capabilities.export">Export requires the <code>export-users</code> permission. </span>
-            <span v-if="capabilities && (!capabilities.import || !capabilities.create)">Import requires the <code>import-users</code> permission and <code>create-users</code> authorization.</span>
-        </p>
-        <form class="grid grid-cols-1 items-end gap-4 rounded-lg border border-slate-200 bg-white p-4 md:grid-cols-4" @submit.prevent="search">
-            <CoreField v-slot="{ id }" label="Search users"><CoreTextInput :id="id" v-model="filters.search" placeholder="Name or email" /></CoreField>
-            <CoreField v-slot="{ id }" label="Account status">
-                <select :id="id" v-model="filters.status" class="mc-control"><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
-            </CoreField>
-            <CoreField v-slot="{ id }" label="Email verification">
-                <select :id="id" v-model="filters.email_verified" class="mc-control"><option value="">All users</option><option value="verified">Verified</option><option value="unverified">Unverified</option></select>
-            </CoreField>
-        </form>
-        <div v-if="selectedIds.length && capabilities?.status" class="flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 p-3" role="group" aria-label="Bulk user actions">
-            <span class="mr-2 text-sm text-blue-900">{{ selectedIds.length }} selected</span>
-            <CoreButton variant="secondary" :loading="loading" @click="ask('bulk:activate')">Activate</CoreButton>
-            <CoreButton variant="secondary" :loading="loading" @click="ask('bulk:deactivate')">Deactivate</CoreButton>
-            <CoreButton v-if="capabilities.delete" variant="danger" :loading="loading" @click="ask('bulk:trash')">Move to trash</CoreButton>
-        </div>
+            <p class="mc-users-page__table-scroll-cue" aria-hidden="true">Scroll horizontally to view all columns.</p>
+            <div class="mc-users-page__table-region">
         <CoreDataTable
             v-model:selected-ids="selectedIds"
             v-model:visible-column-keys="visibleColumnKeys"
@@ -259,6 +326,7 @@ async function confirmAction(): Promise<void> {
             :total="meta.total"
             :per-page="meta.per_page"
             :loading="loading"
+            :retain-rows-while-loading="true"
             :error="error"
             :sort-by="sort.by"
             :sort-direction="sort.direction"
@@ -275,22 +343,25 @@ async function confirmAction(): Promise<void> {
                     <CoreButton variant="secondary" :loading="loading" @click="load(true)">Retry</CoreButton>
                 </div>
             </template>
+            <template #cell-name="{ row }">
+                <span class="mc-users-page__user-cell"><span class="mc-users-page__user-avatar" aria-hidden="true">{{ userInitials(row.name) }}</span><span>{{ row.name }}</span></span>
+            </template>
             <template #cell-email_verified_at="{ row }">
-                <span :class="row.email_verified_at ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'" class="rounded-full px-2.5 py-1 text-xs font-medium">{{ row.email_verified_at ? 'Verified' : 'Unverified' }}</span>
+                <span :class="row.email_verified_at ? 'mc-users-page__status--good' : 'mc-users-page__status--warning'" class="mc-users-page__status">{{ row.email_verified_at ? 'Verified' : 'Unverified' }}</span>
             </template>
             <template #cell-is_active="{ row }">
-                <span :class="row.is_active ? 'bg-green-100 text-green-800' : 'bg-slate-200 text-slate-700'" class="rounded-full px-2.5 py-1 text-xs font-medium">{{ row.is_active ? 'Active' : 'Inactive' }}</span>
+                <span :class="row.is_active ? 'mc-users-page__status--good' : 'mc-users-page__status--neutral'" class="mc-users-page__status">{{ row.is_active ? 'Active' : 'Inactive' }}</span>
             </template>
             <template #cell-created_at="{ row }">{{ row.created_at ? new Date(row.created_at).toLocaleDateString() : '—' }}</template>
             <template #actions="{ row }">
                 <div class="mc-user-actions">
-                    <RouterLink class="mc-icon-action" :to="`/app/users/${row.id}`" :aria-label="`View ${row.name}`" data-tooltip="View" title="View">
+                    <RouterLink class="mc-icon-action mc-icon-action--view" :to="`/app/users/${row.id}`" :aria-label="`View ${row.name}`" data-tooltip="View" title="View">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                     </RouterLink>
-                    <RouterLink v-if="capabilities?.update" class="mc-icon-action" :to="`/app/users/${row.id}/edit`" :aria-label="`Edit ${row.name}`" data-tooltip="Edit" title="Edit">
+                    <RouterLink v-if="capabilities?.update" class="mc-icon-action mc-icon-action--edit" :to="`/app/users/${row.id}/edit`" :aria-label="`Edit ${row.name}`" data-tooltip="Edit" title="Edit">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-.8L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z"/></svg>
                     </RouterLink>
-                    <button v-if="capabilities?.status" class="mc-icon-action" type="button" :aria-label="`${row.is_active ? 'Deactivate' : 'Activate'} ${row.name}`" :data-tooltip="row.is_active ? 'Deactivate' : 'Activate'" :title="row.is_active ? 'Deactivate' : 'Activate'" @click="ask(row.is_active ? 'deactivate' : 'activate', row.id)">
+                    <button v-if="capabilities?.status" class="mc-icon-action" :class="row.is_active ? 'mc-icon-action--deactivate' : 'mc-icon-action--activate'" type="button" :aria-label="`${row.is_active ? 'Deactivate' : 'Activate'} ${row.name}`" :data-tooltip="row.is_active ? 'Deactivate' : 'Activate'" :title="row.is_active ? 'Deactivate' : 'Activate'" @click="ask(row.is_active ? 'deactivate' : 'activate', row.id)">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.1 5.9a8 8 0 1 0 11.8 0"/></svg>
                     </button>
                     <button v-if="capabilities?.delete" class="mc-icon-action mc-icon-action--danger" type="button" :aria-label="`Move ${row.name} to trash`" data-tooltip="Move to trash" title="Move to trash" @click="ask('trash', row.id)">
@@ -299,6 +370,8 @@ async function confirmAction(): Promise<void> {
                 </div>
             </template>
         </CoreDataTable>
+            </div>
+        </section>
         <CoreToast v-if="toast" :message="toast" :variant="toastVariant" @dismiss="toast = ''" />
         <UserImportDialog :open="importOpen" @close="importOpen = false" @complete="importCompleted" />
         <CoreConfirmDialog

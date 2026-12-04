@@ -56,9 +56,21 @@ export async function refreshCurrentPermissions(): Promise<void> {
     await getCurrentPermissions();
 }
 
+/** Shared role catalog used by role assignment controls in other Core packages. */
 export async function listRoles(params: Record<string, string | number | undefined>): Promise<RolePage> {
     const response = await api.get<ApiEnvelope<RoleRecord[]>>('/roles', { params: withoutBlankQueryValues(params) });
     return { roles: response.data.data, meta: response.data.meta as PageMeta };
+}
+
+/** List trashed roles using the server-side delete-roles gate. */
+export async function listTrashedRoles(params: Record<string, string | number | undefined>): Promise<RolePage> {
+    const response = await api.get<ApiEnvelope<RoleRecord[]>>('/roles/trash', { params: withoutBlankQueryValues(params) });
+    return { roles: response.data.data, meta: response.data.meta as PageMeta };
+}
+
+export async function restoreRole(id: number): Promise<RoleRecord> {
+    const response = await api.post<ApiEnvelope<RoleRecord>>(`/roles/${id}/restore`);
+    return response.data.data;
 }
 
 export async function getRole(id: number): Promise<RoleRecord> {
@@ -122,6 +134,7 @@ export async function getUserRoles(userId: number | string): Promise<AssignedUse
     return response.data.data;
 }
 
+/** Save a user's role set through the permission-checked assignment endpoint. */
 export async function syncUserRoles(userId: number | string, roleIds: number[]): Promise<number[]> {
     const response = await api.put<ApiEnvelope<{ role_ids: number[] }>>(`/users/${encodeURIComponent(userId)}/roles`, { role_ids: roleIds });
     await refreshCurrentPermissions();

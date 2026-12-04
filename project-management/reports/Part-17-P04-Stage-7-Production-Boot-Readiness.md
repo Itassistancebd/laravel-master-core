@@ -1,0 +1,2 @@
+# Production HTTP and CLI boot — BLOCKED
+Require the approved isolated candidate, authoritative installed Provider Guard, verifier-issued production evidence and independently pinned trust inputs under Register §§25, 29, 31. Exercise public/index.php and artisan with normal candidate autoload, capture statuses, verifier result and release identity, and verify fail-closed behavior on invalid evidence. Test remapping and development bootstrap do not qualify. No signing or Trust Set operation is proposed in this phase.

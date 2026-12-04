@@ -1,0 +1,2 @@
+# Claude audit — BLOCKED
+Latest Stage 7 checkpoint recorded Claude Code 2.1.322 with loggedIn:false and authMethod:none. Use an authenticated separate Claude session under Register §30 with scoped architecture, verifier, Provider Guard, dependency graph, HTTP/CLI, release-signing design and test evidence. Record findings, severity, affected components, remediation evidence and owner disposition for unresolved critical/high findings. No audit findings or completed review are evidenced.

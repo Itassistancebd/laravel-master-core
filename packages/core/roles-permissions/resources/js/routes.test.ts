@@ -7,6 +7,10 @@ describe('Roles & Permissions route integration', () => {
         const byPath = new Map(routes.map((route) => [route.path, route]));
 
         expect(byPath.get('/app/roles')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'view-roles' });
+        expect(byPath.get('/app/roles/trash')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'delete-roles' });
+        expect(byPath.get('/app/roles/create')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'view-roles' });
+        expect(byPath.get('/app/roles/:roleId/edit')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'view-roles' });
+        expect(byPath.get('/app/roles/:roleId')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'view-roles' });
         expect(byPath.get('/app/permissions')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'view-permissions' });
         expect(byPath.get('/app/users/:user/roles')?.meta).toMatchObject({ requiresAuth: true, requiresPermission: 'manage-user-roles' });
     });

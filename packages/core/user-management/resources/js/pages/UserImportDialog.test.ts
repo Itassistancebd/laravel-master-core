@@ -21,6 +21,14 @@ const preview = {
     ],
 };
 
+const mountedDialogs: Array<() => void> = [];
+
+function mountDialog(props: { open: boolean }, options: { attachTo?: HTMLElement } = {}) {
+    const wrapper = mount(UserImportDialog, { props, ...options });
+    mountedDialogs.push(() => wrapper.unmount());
+    return wrapper;
+}
+
 async function clickButton(label: string): Promise<void> {
     const button = Array.from(document.body.querySelectorAll('button')).find((item) => item.textContent?.includes(label));
     if (!button) throw new Error(`Could not find button: ${label}`);
@@ -37,6 +45,7 @@ function chooseFile(file: File): void {
 
 describe('UserImportDialog', () => {
     beforeEach(() => {
+        mountedDialogs.splice(0).forEach((unmount) => unmount());
         vi.clearAllMocks();
         document.body.innerHTML = '';
     });
@@ -48,7 +57,7 @@ describe('UserImportDialog', () => {
         vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
         Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:test') });
         Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
-        mount(UserImportDialog, { props: { open: true } });
+        mountDialog({ open: true });
         chooseFile(file);
         await flushPromises();
         await clickButton('Preview and validate');
@@ -67,7 +76,7 @@ describe('UserImportDialog', () => {
     it('shows preview errors and does not enable confirmation without valid rows', async () => {
         const file = new File(['name,email\n,invalid'], 'users.csv', { type: 'text/csv' });
         api.previewUserImport.mockResolvedValue({ ...preview, summary: { total_rows: 1, valid: 0, skipped: 0, failed: 1 } });
-        mount(UserImportDialog, { props: { open: true } });
+        mountDialog({ open: true });
         chooseFile(file);
         await flushPromises();
         await clickButton('Preview and validate');
@@ -81,7 +90,7 @@ describe('UserImportDialog', () => {
         vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloads.push(this.download); });
         Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:template') });
         Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
-        mount(UserImportDialog, { props: { open: true } });
+        mountDialog({ open: true });
 
         await clickButton('Download CSV template');
         expect(api.downloadUserImportTemplate).toHaveBeenCalledTimes(1);
@@ -90,5 +99,76 @@ describe('UserImportDialog', () => {
         api.downloadUserImportTemplate.mockRejectedValueOnce(new Error('Template unavailable.'));
         await clickButton('Download CSV template');
         expect(document.querySelector('[role="alert"]')?.textContent).toContain('Template unavailable.');
+    });
+
+    it('traps focus, inerts the background, closes on Escape, and restores the opener', async () => {
+        const opener = document.createElement('button');
+        opener.textContent = 'Open import';
+        const background = document.createElement('main');
+        document.body.append(opener, background);
+        document.body.style.overflow = 'clip';
+        opener.focus();
+
+        const wrapper = mountDialog({ open: true }, { attachTo: document.body });
+        await flushPromises();
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+        expect(dialog).not.toBeNull();
+        expect(document.activeElement).toBe(dialog);
+        expect(opener.inert).toBe(true);
+        expect(background.inert).toBe(true);
+        expect(document.body.style.overflow).toBe('hidden');
+
+        const first = dialog!.querySelector<HTMLButtonElement>('.mc-icon-action');
+        const last = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')).at(-1);
+        expect(first).not.toBeNull();
+        expect(last).not.toBeUndefined();
+
+        last!.focus();
+        const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+        document.dispatchEvent(tab);
+        expect(tab.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(first);
+
+        first!.focus();
+        const shiftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+        document.dispatchEvent(shiftTab);
+        expect(shiftTab.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(last);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(wrapper.emitted('close')).toHaveLength(1);
+        await wrapper.setProps({ open: false });
+        await flushPromises();
+        expect(document.activeElement).toBe(opener);
+        expect(opener.inert).toBe(false);
+        expect(background.inert).toBe(false);
+        expect(document.body.style.overflow).toBe('clip');
+    });
+
+    it('restores prior inert state and removes modal listeners on unmount', async () => {
+        const opener = document.createElement('button');
+        const background = document.createElement('main');
+        background.inert = true;
+        document.body.append(opener, background);
+        opener.focus();
+        document.body.style.overflow = 'scroll';
+        const addListener = vi.spyOn(document, 'addEventListener');
+        const removeListener = vi.spyOn(document, 'removeEventListener');
+
+        const wrapper = mountDialog({ open: true }, { attachTo: document.body });
+        await flushPromises();
+        const keydownHandler = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1];
+        const focusinHandler = addListener.mock.calls.find(([type]) => type === 'focusin')?.[1];
+        expect(keydownHandler).toBeDefined();
+        expect(focusinHandler).toBeDefined();
+
+        wrapper.unmount();
+        expect(removeListener).toHaveBeenCalledWith('keydown', keydownHandler, true);
+        expect(removeListener).toHaveBeenCalledWith('focusin', focusinHandler, true);
+        expect(background.inert).toBe(true);
+        expect(document.body.style.overflow).toBe('scroll');
+
+        addListener.mockRestore();
+        removeListener.mockRestore();
     });
 });

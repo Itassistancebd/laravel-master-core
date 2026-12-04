@@ -25,19 +25,29 @@ final class AuditEventController
         if (isset($filters['subject_id'])) {
             $query->where('subject_id', $filters['subject_id']);
         }
-        // Every list query is bounded even when the client leaves date inputs empty.
-        $to = isset($filters['to']) ? Carbon::parse($filters['to'])->utc() : now()->utc();
+        // Date-only filters represent calendar days in the app timezone; audit timestamps are stored in UTC.
+        $timezone = (string) config('app.timezone', 'UTC');
+        $to = isset($filters['to']) ? Carbon::parse($filters['to'], $timezone) : Carbon::now($timezone);
+        if (isset($filters['to']) && preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $filters['to']) === 1) {
+            $to->endOfDay();
+        }
         $from = isset($filters['from'])
-            ? Carbon::parse($filters['from'])->utc()
+            ? Carbon::parse($filters['from'], $timezone)
             : $to->copy()->subDays((int) config('master-core-audit-logs.max_date_range_days', 90));
-        $query->whereBetween('occurred_at', [$from, $to]);
+        if (isset($filters['from']) && preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $filters['from']) === 1) {
+            $from->startOfDay();
+        }
+        $query->whereBetween('occurred_at', [$from->utc(), $to->utc()]);
         if (isset($filters['search'])) {
-            $term = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $filters['search']).'%';
+            // Use an explicit escape character so literal LIKE metacharacters behave the same across drivers.
+            $literalSearch = str_replace('!', '!!', $filters['search']);
+            $literalSearch = str_replace(['%', '_'], ['!%', '!_'], $literalSearch);
+            $term = '%'.$literalSearch.'%';
             $query->where(function ($nested) use ($term): void {
-                $nested->where('event_name', 'like', $term)
-                    ->orWhere('actor_id', 'like', $term)
-                    ->orWhere('subject_id', 'like', $term)
-                    ->orWhere('correlation_id', 'like', $term);
+                $nested->whereRaw("event_name LIKE ? ESCAPE '!'", [$term])
+                    ->orWhereRaw("actor_id LIKE ? ESCAPE '!'", [$term])
+                    ->orWhereRaw("subject_id LIKE ? ESCAPE '!'", [$term])
+                    ->orWhereRaw("correlation_id LIKE ? ESCAPE '!'", [$term]);
             });
         }
 

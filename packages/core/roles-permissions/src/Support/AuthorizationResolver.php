@@ -27,9 +27,10 @@ final class AuthorizationResolver
             return null;
         }
 
+        $explicitAssignmentOnly = $this->registry->requiresExplicitAssignment($ability);
         $strict = config('master-core-roles-permissions.gate_mode') === 'strict';
         if ($user === null) {
-            return $strict ? false : null;
+            return $strict || $explicitAssignmentOnly ? false : null;
         }
         // Account eligibility is a hard prerequisite in every rollout mode.
         if (! $this->isEligible($user)) {
@@ -40,6 +41,20 @@ final class AuthorizationResolver
         $policy = isset($arguments[0]) && is_object($arguments[0])
             ? Gate::getPolicyFor($arguments[0])
             : null;
+
+        if ($explicitAssignmentOnly) {
+            if (! $this->assignments->hasExplicitPermission($user, $this->registry->canonicalName($ability))) {
+                return false;
+            }
+            if ($strict && $explicitGate) {
+                return false;
+            }
+            if ($policy !== null || (! $strict && $explicitGate)) {
+                return null;
+            }
+
+            return true;
+        }
 
         if (! $strict && ($explicitGate || $policy !== null)) {
             return null;

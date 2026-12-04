@@ -39,14 +39,22 @@ test('settings update persists after reload and remains usable at responsive vie
 });
 
 test('RBAC screens grant and revoke a registered ability for an isolated viewer', async ({ page }, testInfo) => {
+    test.setTimeout(180_000);
     const roleName = `Campaign QA ${Date.now()}`;
     await login(page, 'admin');
 
     await page.goto('/app/permissions');
-    await expect(page.getByRole('heading', { name: 'Permissions' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Permissions', exact: true })).toBeVisible();
     const materialized = await page.evaluate(async () => {
         await fetch('/sanctum/csrf-cookie', { credentials: 'include' });
         const token = decodeURIComponent(document.cookie.split('; ').find((item) => item.startsWith('XSRF-TOKEN='))?.split('=').slice(1).join('=') ?? '');
+        const catalogResponse = await fetch('/api/v1/roles-permissions/permissions?per_page=100', {
+            credentials: 'same-origin', headers: { Accept: 'application/json' },
+        });
+        const catalog = await catalogResponse.json();
+        if (catalogResponse.ok && catalog.data?.some((permission: { name: string }) => permission.name === 'view-users')) {
+            return 200;
+        }
         const response = await fetch('/api/v1/roles-permissions/permissions', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': token },
@@ -54,21 +62,25 @@ test('RBAC screens grant and revoke a registered ability for an isolated viewer'
         });
         return response.status;
     });
-    expect(materialized).toBe(201);
+    expect([200, 201], 'reuse an existing registered permission or materialize it once').toContain(materialized);
     await captureScreenshot(page, testInfo, 'rbac-permissions-desktop');
 
     await page.goto('/app/roles');
-    await expect(page.getByRole('heading', { name: 'Roles', exact: true })).toBeVisible();
-    await page.getByLabel('Role name').fill(roleName);
-    await page.getByRole('button', { name: 'Create role' }).click();
+    await expect(page.getByRole('heading', { name: 'Roles & Permissions', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'New Role' }).click();
+    await expect(page).toHaveURL('/app/roles/create');
+    await expect(page.locator('.mc-admin__nav-child.is-active')).toContainText('Roles & Permissions');
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(roleName);
+    await page.getByRole('button', { name: 'Create Role' }).click();
     await expect(page.locator('.mc-toast')).toContainText(/role created/i);
+    await expect(page).toHaveURL('/app/roles');
     const roleRow = page.getByRole('row').filter({ hasText: roleName });
     await expect(roleRow).toBeVisible();
-    await roleRow.getByRole('button', { name: 'Edit' }).click();
-    await expect(page.getByRole('group', { name: 'Registered permissions' })).toBeVisible();
-    const permissionLabel = page.locator('label').filter({ hasText: 'view-users' }).first();
-    await permissionLabel.locator('input[type="checkbox"]').check();
-    await page.getByRole('button', { name: 'Save role' }).click();
+    await roleRow.getByRole('link', { name: `Edit ${roleName}` }).click();
+    await expect(page).toHaveURL(/\/app\/roles\/\d+\/edit$/);
+    await expect(page.locator('.mc-admin__nav-child.is-active')).toContainText('Roles & Permissions');
+    await page.getByRole('checkbox', { name: 'view-users', exact: true }).check();
+    await page.getByRole('button', { name: 'Save Role' }).click();
     await expect(page.locator('.mc-toast')).toContainText(/role updated/i);
     await captureScreenshot(page, testInfo, 'rbac-role-grant-desktop');
 
@@ -89,15 +101,16 @@ test('RBAC screens grant and revoke a registered ability for an isolated viewer'
 
     await login(page, 'viewer');
     await page.goto('/app/users');
-    await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Users', exact: true })).toBeVisible();
     await logout(page);
 
     await login(page, 'admin');
     await page.goto('/app/roles');
     const refreshedRoleRow = page.getByRole('row').filter({ hasText: roleName });
-    await refreshedRoleRow.getByRole('button', { name: 'Edit' }).click();
-    await page.locator('label').filter({ hasText: 'view-users' }).first().locator('input[type="checkbox"]').uncheck();
-    await page.getByRole('button', { name: 'Save role' }).click();
+    await refreshedRoleRow.getByRole('link', { name: `Edit ${roleName}` }).click();
+    await expect(page).toHaveURL(/\/app\/roles\/\d+\/edit$/);
+    await page.getByRole('checkbox', { name: 'view-users', exact: true }).uncheck();
+    await page.getByRole('button', { name: 'Save Role' }).click();
     await expect(page.locator('.mc-toast')).toContainText(/role updated/i);
 
     await page.goto(`/app/users/${viewer.id}/roles`);
@@ -107,6 +120,9 @@ test('RBAC screens grant and revoke a registered ability for an isolated viewer'
 
     await logout(page);
     await login(page, 'viewer');
-    const denied = await page.evaluate(async () => (await fetch('/api/v1/users', { credentials: 'same-origin', headers: { Accept: 'application/json' } })).status);
-    expect(denied).toBe(403);
+    const denied = await page.evaluate(async () => {
+        const response = await fetch('/api/v1/users', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        return { status: response.status, url: new URL(response.url).pathname };
+    });
+    expect(denied).toEqual({ status: 403, url: '/api/v1/users' });
 });

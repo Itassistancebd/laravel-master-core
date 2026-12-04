@@ -34,6 +34,55 @@ class UserManagementTest extends TestCase
         $this->operator = User::factory()->create();
     }
 
+    public function test_user_edit_persists_and_returns_updated_values_for_a_subsequent_read(): void
+    {
+        $target = User::factory()->create([
+            'name' => 'Original QA Name',
+            'email' => 'original-qa@example.test',
+        ]);
+
+        $this->actingAs($this->operator)
+            ->putJson('/api/v1/users/'.$target->getKey(), [
+                'name' => 'Updated QA Name',
+                'email' => 'updated-qa@example.test',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Updated QA Name')
+            ->assertJsonPath('data.email', 'updated-qa@example.test');
+
+        $this->assertDatabaseHas('users', [
+            'id' => $target->getKey(),
+            'name' => 'Updated QA Name',
+            'email' => 'updated-qa@example.test',
+        ]);
+
+        $this->getJson('/api/v1/users/'.$target->getKey())
+            ->assertOk()
+            ->assertJsonPath('data.name', 'Updated QA Name')
+            ->assertJsonPath('data.email', 'updated-qa@example.test');
+    }
+
+    public function test_user_edit_rejects_invalid_values_and_denies_an_unauthorized_actor(): void
+    {
+        $target = User::factory()->create(['email' => 'edit-target@example.test']);
+
+        $this->actingAs($this->operator)
+            ->putJson('/api/v1/users/'.$target->getKey(), ['name' => ''])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('name');
+
+        Gate::define('update-users', static fn () => false);
+        Gate::define('manage-users', static fn () => false);
+
+        $this->putJson('/api/v1/users/'.$target->getKey(), ['name' => 'Unauthorized Change'])
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('users', [
+            'id' => $target->getKey(),
+            'name' => $target->name,
+        ]);
+    }
+
     public function test_user_list_is_server_paginated_filtered_and_safe(): void
     {
         User::factory()->create(['name' => 'Zara Example', 'email' => 'zara@example.test', 'is_active' => false]);
@@ -292,6 +341,8 @@ class UserManagementTest extends TestCase
 
         $this->actingAs($this->operator)->getJson('/api/v1/users/trash')
             ->assertOk()->assertJsonPath('data.0.id', $target->id);
+        $this->getJson('/api/v1/users?search=reserved%40example.test')
+            ->assertOk()->assertJsonPath('meta.total', 0);
 
         $this->postJson('/api/v1/users', [
             'name' => 'Duplicate',
@@ -301,6 +352,8 @@ class UserManagementTest extends TestCase
         $this->postJson("/api/v1/users/{$target->id}/restore")->assertOk();
         $this->assertFalse($target->fresh()->is_active);
         $this->assertNull($target->fresh()->deleted_at);
+        $this->getJson('/api/v1/users?search=reserved%40example.test')
+            ->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $target->id);
     }
 
     public function test_inactive_and_trashed_accounts_cannot_login(): void
