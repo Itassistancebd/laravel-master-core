@@ -1,0 +1,123 @@
+name: MySQL Registry Metadata Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mysql-registry-metadata-verification
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Docker Hub MySQL 8.4.13 metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve and verify registry metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REGISTRY="https://registry-1.docker.io"
+          TOKEN_URL="https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Alibrary%2Fmysql%3Apull"
+          TAG_URL="${REGISTRY}/v2/library/mysql/manifests/8.4.13"
+          ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          echo "Requesting the Docker Hub bearer token (GET; redirects disabled)."
+          TOKEN_JSON="$(curl --silent --show-error --fail-with-body --max-redirs 0 --proto '=https' "$TOKEN_URL")"
+          TOKEN="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<< "$TOKEN_JSON")"
+          if [ -z "$TOKEN" ]; then
+            echo "Registry token was empty." >&2
+            exit 1
+          fi
+          unset TOKEN_JSON
+
+          echo "Sending HEAD to the exact tag manifest endpoint (redirects disabled)."
+          curl --silent --show-error --fail-with-body --max-redirs 0 --proto '=https' \
+            --head -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+            --dump-header "$WORK/tag-head.headers" --output /dev/null "$TAG_URL"
+
+          echo "Sending GET to the exact tag manifest endpoint (redirects disabled)."
+          curl --silent --show-error --fail-with-body --max-redirs 0 --proto '=https' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+            --dump-header "$WORK/tag-get.headers" --output "$WORK/index.json" "$TAG_URL"
+
+          python3 - "$WORK" <<'PY'
+          import hashlib, json, pathlib, re, sys
+          work = pathlib.Path(sys.argv[1])
+          raw = (work / "index.json").read_bytes()
+          headers = (work / "tag-get.headers").read_text(errors="replace")
+          digest_match = re.findall(r"(?im)^docker-content-digest:\s*(\S+)\s*$", headers)
+          content_match = re.findall(r"(?im)^content-type:\s*(\S+)\s*$", headers)
+          actual = "sha256:" + hashlib.sha256(raw).hexdigest()
+          if not digest_match:
+              raise SystemExit("Tag response did not include Docker-Content-Digest.")
+          if digest_match[-1].lower() != actual:
+              raise SystemExit(f"Tag manifest digest mismatch: header={digest_match[-1]} computed={actual}")
+          document = json.loads(raw)
+          manifests = document.get("manifests")
+          if not isinstance(manifests, list):
+              raise SystemExit("Tag response is not a multi-platform image index; linux/amd64 linkage cannot be verified.")
+          matches = [m for m in manifests if m.get("platform", {}).get("os") == "linux" and m.get("platform", {}).get("architecture") == "amd64"]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected exactly one linux/amd64 descriptor; found {len(matches)}.")
+          descriptor = matches[0]
+          platform_digest = descriptor.get("digest", "")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", platform_digest):
+              raise SystemExit("linux/amd64 descriptor has an invalid SHA-256 digest.")
+          (work / "platform-digest.txt").write_text(platform_digest)
+          summary = [
+              "## Docker Hub MySQL 8.4.13 registry metadata",
+              "",
+              "- Registry: Docker Hub Official `docker.io/library/mysql`",
+              "- Tag: `8.4.13`",
+              "- Requested platform: `linux/amd64`",
+              f"- Tag response content type: `{content_match[-1] if content_match else 'not supplied'}`",
+              f"- Tag Docker-Content-Digest: `{digest_match[-1]}`",
+              f"- Computed SHA-256 of exact tag manifest bytes: `{actual}`",
+              f"- linux/amd64 platform manifest digest: `{platform_digest}`",
+              "",
+              "Tag manifest bytes were hashed exactly as received. No redirect was followed.",
+          ]
+          (work / "summary.md").write_text("\n".join(summary) + "\n")
+          PY
+
+          PLATFORM_DIGEST="$(cat "$WORK/platform-digest.txt")"
+          PLATFORM_URL="${REGISTRY}/v2/library/mysql/manifests/${PLATFORM_DIGEST}"
+
+          echo "Sending HEAD to the exact linux/amd64 manifest digest endpoint (redirects disabled)."
+          curl --silent --show-error --fail-with-body --max-redirs 0 --proto '=https' \
+            --head -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+            --dump-header "$WORK/platform-head.headers" --output /dev/null "$PLATFORM_URL"
+
+          echo "Sending GET to the exact linux/amd64 manifest digest endpoint (redirects disabled)."
+          curl --silent --show-error --fail-with-body --max-redirs 0 --proto '=https' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
+            --dump-header "$WORK/platform-get.headers" --output "$WORK/platform-manifest.json" "$PLATFORM_URL"
+
+          python3 - "$WORK" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import hashlib, pathlib, re, sys
+          work = pathlib.Path(sys.argv[1])
+          expected = (work / "platform-digest.txt").read_text().strip()
+          raw = (work / "platform-manifest.json").read_bytes()
+          actual = "sha256:" + hashlib.sha256(raw).hexdigest()
+          headers = (work / "platform-get.headers").read_text(errors="replace")
+          match = re.findall(r"(?im)^docker-content-digest:\s*(\S+)\s*$", headers)
+          if actual != expected:
+              raise SystemExit(f"linux/amd64 manifest byte digest mismatch: expected={expected} computed={actual}")
+          if match and match[-1].lower() != actual:
+              raise SystemExit(f"Registry platform digest header mismatch: header={match[-1]} computed={actual}")
+          print(f"- linux/amd64 manifest Docker-Content-Digest: `{match[-1] if match else 'not supplied'}`")
+          print(f"- Computed SHA-256 of exact linux/amd64 manifest bytes: `{actual}`")
+          print("")
+          print("Both tag index and linux/amd64 manifest digest checks passed.")
+          PY
+
+          unset TOKEN
+          echo "Verification completed. No image layers or blobs were requested."
